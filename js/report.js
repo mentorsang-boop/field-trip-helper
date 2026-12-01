@@ -34,7 +34,33 @@ async function main() {
   const withReport = students.filter((s) => reports?.some((r) => r.student_id === s.id));
   if (!withReport.length) return msg('아직 만들어진 보고서가 없어요.');
   pages.replaceChildren(...withReport.map((s) => page(s, reports.find((r) => r.student_id === s.id), photos ?? [], urls)));
-  info.textContent = `${withReport.length}명` + (students.length > withReport.length ? ` (보고서 없는 ${students.length - withReport.length}명 제외)` : '');
+  await Promise.all([...pages.querySelectorAll('img[data-src]')].map(shrink)); // 사진을 작게 줄여 넣어 PDF가 가볍게
+  pages.querySelectorAll('.page').forEach(fit);
+  info.textContent = `${withReport.length}명 · 사진 ${(bytes / 1024).toFixed(0)}KB` + (students.length > withReport.length ? ` (보고서 없는 ${students.length - withReport.length}명 제외)` : '');
+}
+
+// 사진은 긴 변 720px, JPEG 72% 로 줄여서 쓴다 (원본 1MB급 → 약 60KB). 학생 1명 보고서가 3MB를 넘지 않도록 사진 4장으로 제한
+let bytes = 0;
+async function shrink(img) {
+  try {
+    const blob = await (await fetch(img.dataset.src)).blob();
+    const bmp = await createImageBitmap(blob);
+    const k = Math.min(1, 720 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const out = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.72));
+    bytes += out.size;
+    img.src = URL.createObjectURL(out);
+  } catch { img.src = img.dataset.src; } // 줄이지 못하면 원본이라도 보여줌
+}
+
+// 한 장(A4)에 들어갈 때까지 글자·사진 크기를 조금씩 줄인다
+function fit(el) {
+  for (let s = 1; s >= 0.5; s -= 0.04) {
+    el.style.setProperty('--s', s.toFixed(2));
+    if (el.scrollHeight <= el.clientHeight) return;
+  }
 }
 
 function page(s, r, photos, urls) {
@@ -54,7 +80,7 @@ function page(s, r, photos, urls) {
       h('tr', {}, h('th', {}, '개요'), h('td', { colspan: 3 }, h('p', {}, c.overview ?? '')))),
     SECTIONS.map(([k, label]) => [h('h2', {}, label), c[k] ? h('p', {}, c[k]) : h('p', { class: 'empty' }, '(내용 없음)')]),
     picks.length ? h('div', { class: 'photos' }, picks.map((x) =>
-      h('figure', {}, h('img', { src: urls[x.storage_path], alt: x.missions?.title ?? '사진' }),
+      h('figure', {}, h('img', { 'data-src': urls[x.storage_path], alt: x.missions?.title ?? '사진' }),
         h('figcaption', {}, c.photo_captions?.[x.id] || x.missions?.title || '')))) : null);
 }
 
