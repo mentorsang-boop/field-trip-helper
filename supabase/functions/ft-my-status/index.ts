@@ -3,7 +3,7 @@ import { admin, serve, verifyStudent } from '../_shared/common.ts';
 // 학생 홈 화면에 필요한 상태를 한 번에: 출석한 체크포인트, 미션별 사진(1시간 signed URL)
 serve(async (b) => {
   const st = await verifyStudent(b);
-  const [trip, checkins, missions, photos, interview, report, refl] = await Promise.all([
+  const [trip, checkins, missions, photos, interview, report, refl, me] = await Promise.all([
     admin.from('ft_trips').select('title, place, is_open').eq('id', st.trip_id).single(),
     admin.from('ft_checkins').select('checkpoint_id').eq('student_id', st.id),
     admin.from('ft_missions').select('id, sort, emoji, title, guide').eq('trip_id', st.trip_id).order('sort'),
@@ -11,6 +11,7 @@ serve(async (b) => {
     admin.from('ft_interview').select('turn, kind, question, answer').eq('student_id', st.id).not('answer', 'is', null).order('turn'),
     admin.from('ft_reports').select('content, status').eq('student_id', st.id).maybeSingle(),
     admin.from('ft_reflections').select('mission_id, text').eq('student_id', st.id),
+    admin.from('ft_students').select('safety_at').eq('id', st.id).single(),
   ]);
 
   const list = photos.data ?? [];
@@ -23,6 +24,7 @@ serve(async (b) => {
   const qa = interview.data ?? [];
   return {
     trip: trip.data,
+    safety_at: me.data?.safety_at ?? null,
     memo: (refl.data ?? []).find((r) => r.mission_id == null)?.text ?? '',
     checked: (checkins.data ?? []).map((c) => c.checkpoint_id),
     final_done: qa.filter((r) => r.kind === 'final').length >= 2,

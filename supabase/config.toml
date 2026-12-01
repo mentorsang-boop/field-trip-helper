@@ -30,3 +30,6 @@ verify_jwt = false
 
 [functions.ft-chat]
 verify_jwt = false
+
+[functions.ft-safety]
+verify_jwt = false

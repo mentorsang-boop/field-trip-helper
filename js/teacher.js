@@ -132,7 +132,7 @@ async function syncTripStudents(tripId) {
 // ===== 현황: 학생 접속 주소(QR) + 반별 진행 칸 =====
 async function loadStudents() {
   if (!trip) return;
-  const s = await sb.from('ft_students').select('id, class_no, number, name, device_id, absent').eq('trip_id', trip.id).order('class_no').order('number');
+  const s = await sb.from('ft_students').select('id, class_no, number, name, device_id, absent, safety_at').eq('trip_id', trip.id).order('class_no').order('number');
   everyone = s.data ?? [];
   students = everyone.filter((x) => !x.absent); // 현황·제출·보고서는 오늘 참여하는 학생만
   const ids = students.map((x) => x.id);
@@ -163,7 +163,7 @@ function render() {
   const link = studentLink();
   if ($('stu-link').value !== link) { $('stu-link').value = link; QRCode.toCanvas($('qr-small'), link, { width: 160, margin: 1 }); }
   const joined = students.filter((s) => s.device_id).length, sent = students.filter((s) => statusOf(s).cls === 'ok').length;
-  $('count').replaceChildren(String(joined), h('small', {}, ` / ${students.length}명 접속 · 제출 ${sent}명`));
+  $('count').replaceChildren(String(joined), h('small', {}, ` / ${students.length}명 접속 · 안전교육 ${students.filter((s) => s.safety_at).length}명 · 제출 ${sent}명`));
   if (!students.length) {
     $('board').replaceChildren(h('div', { class: 'missing' }, '학생 명단이 없어요. ',
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPage('roster'); } }, '"학생 명단" 탭에서 한 번만 올리면 모든 체험에 쓰여요.')));
@@ -330,10 +330,11 @@ async function loadSubmit() {
   $('sub-summary').textContent = `보고서 제출 ${sent}/${students.length}명 · 작성 중 ${summary.filter((x) => x.report && x.report.status !== 'submitted').length}명`;
   const tag = (cls, t) => h('span', { class: 'tag ' + cls }, t);
   $('sub-table').replaceChildren(h('table', {},
-    h('tr', {}, ['반', '번호', '이름', '접속', '사진', '메모', '보고서', ''].map((t) => h('th', {}, t))),
+    h('tr', {}, ['반', '번호', '이름', '접속', '안전교육', '사진', '메모', '보고서', ''].map((t) => h('th', {}, t))),
     summary.map((x) => h('tr', {},
       h('td', {}, x.s.class_no), h('td', {}, x.s.number ?? ''), h('td', {}, x.s.name),
       h('td', {}, x.s.device_id ? tag('ok', '접속') : tag('miss', '아직')),
+      h('td', {}, x.s.safety_at ? tag('ok', '동의') : tag('miss', '아직')),
       h('td', {}, `${x.photos}장`),
       h('td', {}, `${x.notes}개`),
       h('td', {}, x.report?.status === 'submitted' ? tag('ok', '제출') : x.report ? tag('warn', '작성 중') : tag('miss', '없음')),
@@ -346,9 +347,9 @@ $('print-all').onclick = () => (DEMO ? location.assign(`report.html?trip=${trip.
 $('csv').onclick = async () => {
   if (!summary.length) await loadSubmit();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['반', '번호', '이름', '접속', '사진 수', '메모 수', '보고서', '제출 시각'];
+  const head = ['반', '번호', '이름', '접속', '안전교육 동의', '사진 수', '메모 수', '보고서', '제출 시각'];
   const lines = summary.map((x) => [
-    x.s.class_no, x.s.number, x.s.name, x.s.device_id ? '접속' : '', x.photos, x.notes,
+    x.s.class_no, x.s.number, x.s.name, x.s.device_id ? '접속' : '', x.s.safety_at ? new Date(x.s.safety_at).toLocaleString('ko-KR') : '', x.photos, x.notes,
     x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
     x.report?.submitted_at ? new Date(x.report.submitted_at).toLocaleString('ko-KR') : '',
   ]);

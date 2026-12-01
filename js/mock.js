@@ -298,6 +298,7 @@ const fns = {
     const rep = db.reports.find((r) => r.student_id === s.id);
     return {
       trip: { title: t.title, place: t.place, is_open: t.is_open },
+      safety_at: s.safety_at ?? null,
       memo: (db.reflections ?? []).find((r) => r.student_id === s.id && r.mission_id == null)?.text ?? '',
       checked: db.checkins.filter((c) => c.student_id === s.id).map((c) => c.checkpoint_id),
       final_done: db.interview.filter((r) => r.student_id === s.id && r.kind === 'final' && r.answer != null).length >= 2,
@@ -318,6 +319,11 @@ const fns = {
     }
     return { messages: db.messages.filter((m) => m.trip_id === s.trip_id && (m.student_id == null || m.student_id === s.id))
       .sort((a, c) => (a.created_at < c.created_at ? -1 : 1)).slice(-60).map(({ id, sender, sender_name, to_teacher, kind, body, created_at }) => ({ id, sender, sender_name, to_teacher, kind, body, created_at })) };
+  },
+  safety(b) {
+    const s = student(b);
+    s.safety_at ??= now();
+    return { safety_at: s.safety_at };
   },
   reflect(b) {
     const s = student(b);
@@ -373,6 +379,7 @@ const fns = {
     const r = db.reports.find((x) => x.student_id === s.id) ?? fail(404, '보고서를 먼저 만들어줘.');
     const KEYS = ['activity', 'learned', 'feeling', 'career'];
     for (const k of KEYS) if (typeof b[k] === 'string') r.content[k] = b[k].trim();
+    if (b.custom) r.content.custom = Object.fromEntries(KEYS.map((k) => [k, !!b.custom[k]]));
     if (b.confirmed) r.content.confirmed = Object.fromEntries(KEYS.map((k) => [k, !!b.confirmed[k]]));
     if (b.submit) {
       if (!KEYS.every((k) => r.content.confirmed?.[k])) fail(409, '모든 문단을 확인해줘.');

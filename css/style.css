@@ -300,3 +300,11 @@ input[type=range] { padding: 0; min-height: 32px; accent-color: var(--primary); 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { min-height: 38px; padding: 4px 12px; border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); cursor: pointer; }
 .chip.on { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+.sf { border: 1px solid var(--line); background: var(--surface); padding: 10px 14px; }
+.sf h3 { margin: 0 0 6px; font-size: 16px; }
+.sf ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; line-height: 1.5; }
+.sf-end { height: 1px; }
+.sf-agree { display: flex; gap: 8px; align-items: flex-start; font-weight: 700; padding: 10px; border: 1px solid var(--primary); background: var(--primary-soft); }
+.sf-agree input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+.pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 12px 8px; }
+.pick .chip { min-height: 32px; font-size: 14px; }

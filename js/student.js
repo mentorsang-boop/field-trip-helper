@@ -52,6 +52,7 @@ async function afterRegistered() {
     if (e.status === 403) { setMe(null); return pickScreen(e.message); }
     return errorScreen(e.message, afterRegistered);
   }
+  if (!status.safety_at) return safetyScreen();
   go('photos');
   startChat();
 }
@@ -105,6 +106,43 @@ lo.onclick = async () => {
   lo.disabled = false; loArmed = false; lo.textContent = '로그아웃';
   pickScreen();
 };
+
+// ---- 안전교육: QR로 들어와 이름을 확인한 직후, 끝까지 읽고 동의해야 다음으로 (동의 시각은 서버에 기록)
+const SAFETY = [
+  ['이동과 집합', ['인솔 선생님의 지시를 따르고, 집합 시간과 장소를 꼭 지킨다.', '혼자 떨어져 다니지 않는다. 이동할 때는 짝이나 모둠과 함께 다닌다.', '도로와 횡단보도에서는 좌우를 살피고 신호를 지킨다.', '버스에서는 안전벨트를 매고, 달리는 중에 일어서거나 돌아다니지 않는다.', '버스에서 내릴 때는 뒤에서 오는 차를 확인하고, 내린 물건이 없는지 살핀다.']],
+  ['현장 견학과 체험', ['설명을 끝까지 듣고, 안내하는 분의 지시를 따른다.', '허락 없이 기계, 장비, 도구를 만지거나 작동하지 않는다.', '칼, 불, 뜨거운 물, 전기 설비 가까이에서는 특히 조심하고 장난치지 않는다.', '미끄러운 바닥, 계단, 문턱에서는 뛰지 않는다.', '정해진 구역 밖으로 나가거나 출입 금지 장소에 들어가지 않는다.', '현장에서 정한 복장과 안전 수칙(앞치마, 모자, 안전화 등)을 지킨다.']],
+  ['사진 촬영과 개인정보', ['사진은 촬영이 허락된 곳에서만 찍는다.', '다른 사람의 얼굴이 나온 사진은 그 사람에게 허락을 받는다.', '찍은 사진은 보고서에만 쓰고, SNS나 단체 대화방에 올리지 않는다.', '현장에서 본 내부 자료와 거래처 정보는 밖으로 알리지 않는다.']],
+  ['건강과 응급 상황', ['몸이 좋지 않거나 다쳤을 때는 참지 말고 바로 선생님께 알린다.', '알레르기나 지병이 있다면 미리 선생님께 알린다.', '물을 자주 마시고, 무리하게 움직이지 않는다.', '위급할 때는 119에 신고하고 곧바로 인솔 선생님께 알린다.']],
+  ['휴대폰과 생활 예절', ['걸으면서 휴대폰을 보지 않는다. 입력은 멈춰서 안전한 곳에서 한다.', '현장 직원과 다른 학생을 존중하고, 큰 소리로 떠들지 않는다.', '흡연, 음주, 위험한 장난은 하지 않는다.', '쓰레기는 되가져오거나 정해진 곳에 버린다.', '문제가 생기면 혼자 해결하려 하지 말고 선생님께 말한다.']],
+];
+
+function safetyScreen() {
+  document.querySelector('.steps').hidden = true;
+  const end = h('div', { class: 'sf-end', 'aria-hidden': 'true' });
+  const chk = h('input', { type: 'checkbox', id: 'sf-ok', disabled: true });
+  const startBtn = h('button', { class: 'btn', disabled: true }, '동의하고 시작하기');
+  const hint = h('p', { class: 'hint' }, '끝까지 내려서 다 읽으면 동의할 수 있어요.');
+  const err = h('p', { class: 'err' });
+  const unlock = () => { chk.disabled = false; hint.textContent = '다 읽었어요. 아래에 체크하면 시작할 수 있어요.'; };
+  if ('IntersectionObserver' in window) new IntersectionObserver((es, o) => { if (es.some((e) => e.isIntersecting)) { unlock(); o.disconnect(); } }).observe(end);
+  else unlock();
+  chk.onchange = () => { startBtn.disabled = !chk.checked; };
+  startBtn.onclick = async () => {
+    startBtn.disabled = true; startBtn.textContent = '저장 중…'; err.textContent = '';
+    try { status.safety_at = (await callFn('safety', ids())).safety_at; } catch (e) {
+      err.textContent = e.message; startBtn.disabled = false; startBtn.textContent = '동의하고 시작하기'; return;
+    }
+    go('photos'); startChat();
+  };
+  show(
+    h('p', { class: 'q' }, '안전교육'),
+    h('p', { class: 'hint' }, '현장체험학습을 시작하기 전에 꼭 읽어 줘. 끝까지 읽고 동의해야 다음으로 넘어가요.'),
+    ...SAFETY.map(([title, items], i) => h('div', { class: 'sf' }, h('h3', {}, `${i + 1}. ${title}`), h('ul', {}, items.map((t) => h('li', {}, t))))),
+    end,
+    hint,
+    h('label', { class: 'sf-agree' }, chk, ' 위 안전 수칙을 모두 읽었고, 지키겠습니다.'),
+    err, startBtn);
+}
 
 // ---- 문의 탭 + 공지: 선생님 공지는 팝업, 질문은 1:1 (10초마다 새 글 확인)
 let askTo = '', cmsgs = [], cTimer = null, cGen = 0, unread = false, askDraft = '', askErr = '';
@@ -294,8 +332,16 @@ const EMPTY = {
 };
 let editing = null;
 
-async function makeReport() {
-  show(h('div', { class: 'center' }, h('p', { class: 'q' }, '보고서 쓰는 중…'), h('p', { class: 'hint' }, '30초쯤 걸려요. 다른 탭으로 가도 돼요.')));
+// 보고서는 메모와 이어져 있다: 메모를 고치면 "활동 내용"이 바로 따라 바뀌고,
+// 직접 고친 문단(custom)과 제출한 보고서는 그대로 둔다. 보고서 줄(row)은 처음 열 때 자동으로 만든다.
+const memoItems = () => [
+  ...status.missions.filter((m) => m.reflection).map((m) => ({ title: m.title, text: m.reflection })),
+  ...(status.memo ? [{ title: '', text: status.memo }] : []),
+];
+const autoActivity = () => memoItems().map((x) => (x.title ? `[${x.title}] ${x.text}` : x.text)).join('\n');
+
+async function ensureReport() {
+  show(h('div', { class: 'center' }, h('p', { class: 'q' }, '보고서 준비 중…'), h('p', { class: 'hint' }, '내 메모를 보고서로 옮기고 있어요.')));
   try {
     status.report = await callFn('make-report', ids());
   } catch (e) { return errorScreen(e.message, () => go('report')); }
@@ -326,33 +372,45 @@ function photoGrid() {
 }
 
 function reportTab(msg) {
-  const r = status.report, c = r?.content, conf = { ...(c?.confirmed ?? {}) };
-  const closed = !status.trip.is_open, sent = r?.status === 'submitted';
+  const r = status.report, closed = !status.trip.is_open, sent = r?.status === 'submitted';
+  if (!r && !closed) return ensureReport();
+  const c = r?.content ?? {}, custom = c.custom ?? {};
+  // 화면에 보이는 문단: 활동 내용은 (직접 고치지 않았고 제출 전이면) 지금 메모에서 바로 만든다
+  const shown = (k) => (k === 'activity' && !sent && !custom.activity ? autoActivity() : (c[k] ?? ''));
+  const conf = Object.fromEntries(SECTIONS.map(([k]) => [k, !!c.confirmed?.[k] && (c[k] ?? '') === shown(k)])); // 메모가 바뀌면 다시 확인
   const left = SECTIONS.filter(([k]) => !conf[k]).length;
+  const items = memoItems();
 
   const para = ([k, label]) => {
     if (editing === k) {
-      const ta = h('textarea', { rows: 5, 'aria-label': label + ' 고치기' }, c[k] ?? '');
+      const ta = h('textarea', { rows: 5, 'aria-label': label + ' 고치기' }, shown(k));
       return h('div', { class: 'para' }, h('h4', {}, label + ' · 고치는 중'), ta,
+        items.length ? h('div', { class: 'pick' }, h('span', { class: 'hint' }, '내 메모 넣기'), items.map((x) =>
+          h('button', { type: 'button', class: 'chip', onclick: () => { ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + x.text; ta.focus(); } },
+            (x.title ? x.title + ': ' : '') + (x.text.length > 14 ? x.text.slice(0, 14) + '…' : x.text)))) : null,
         h('div', { class: 'acts' },
-          h('button', { class: 'ok', onclick: () => saveReport({ [k]: ta.value, confirmed: { ...conf, [k]: true } }) }, '저장'),
+          h('button', { class: 'ok', onclick: () => saveReport({ [k]: ta.value, custom: { ...custom, [k]: true }, confirmed: { ...conf, [k]: true } }) }, '저장'),
           h('button', { class: 'edit', onclick: () => { editing = null; reportTab(); } }, '취소')));
     }
+    const text = shown(k);
     return h('div', { class: 'para' + (conf[k] ? ' ok' : '') },
       h('h4', {}, label, conf[k] ? h('span', {}, '확인') : null),
-      h('p', { style: 'white-space:pre-line' }, c[k] || EMPTY[k]),
+      h('p', { style: 'white-space:pre-line' }, text || EMPTY[k]),
+      k === 'activity' && !sent && !custom.activity && text && h('p', { class: 'hint' }, '메모에서 자동으로 채워져요. 메모를 고치면 여기도 바뀌어요.'),
+      !text && !closed && items.length > 0 && h('p', { class: 'hint' }, '고칠래요를 누르면 내 메모를 가져다 쓸 수 있어요.'),
       !closed && h('div', { class: 'acts' },
-        !conf[k] && h('button', { class: 'ok', onclick: () => saveReport({ confirmed: { ...conf, [k]: true } }) }, '맞아요'),
-        h('button', { class: 'edit', onclick: () => { editing = k; reportTab(); } }, '고칠래요')));
+        !conf[k] && text && h('button', { class: 'ok', onclick: () => saveReport({ [k]: text, confirmed: { ...conf, [k]: true } }) }, '맞아요'),
+        h('button', { class: 'edit', onclick: () => { editing = k; reportTab(); } }, '고칠래요'),
+        k === 'activity' && custom.activity && h('button', { class: 'edit', onclick: () => saveReport({ activity: autoActivity(), custom: { ...custom, activity: false }, confirmed: { ...conf, activity: false } }) }, '메모대로 되돌리기')));
   };
 
   const guide = h('div', { class: 'guide' },
     h('b', {}, '보고서 미리보기'),
-    h('p', {}, '내가 쓴 메모와 올린 사진이 아래 보고서에 이렇게 들어가요. 비어 있는 문단은 고칠래요를 눌러 직접 써도 돼요.'),
+    h('p', {}, '내가 쓴 메모와 올린 사진이 아래 보고서에 바로 들어가요. 메모를 고치면 활동 내용도 따라 바뀌어요. 다른 문단은 고칠래요를 눌러 내 메모를 가져다 쓰거나 직접 써요.'),
     h('div', { class: 'todos' },
       todoRow('사진', photoCount() ? `${photoCount()}장 올림` : '아직', 'photos'),
       todoRow('메모', `${memoCount()}개 씀`, 'memo'),
-            todoRow('보고서', sent ? '제출함' : r ? '확인 중' : '아직 안 만듦', 'report')));
+      todoRow('보고서', sent ? '제출함' : left ? `확인 ${SECTIONS.length - left}/${SECTIONS.length}` : '확인 끝', 'report')));
 
   show(
     guide,
@@ -360,19 +418,13 @@ function reportTab(msg) {
       h('h3', {}, '현장체험학습 결과보고서'),
       h('p', { class: 'hint' }, `${me.class_no} ${me.name}`),
       h('div', { class: 'para ok' }, h('h4', {}, '체험 개요'),
-        h('p', { style: 'white-space:pre-line' }, c?.overview ?? `체험: ${status.trip.title}${status.trip.place ? '\n장소: ' + status.trip.place : ''}`)),
-      r && SECTIONS.map(para),
+        h('p', { style: 'white-space:pre-line' }, c.overview ?? `체험: ${status.trip.title}${status.trip.place ? '\n장소: ' + status.trip.place : ''}`)),
+      SECTIONS.map(para),
       h('h4', { class: 'sub' }, '미션별 사진과 메모'),
-      missionNotes(),
-      null),
+      missionNotes()),
     msg && h('p', { class: 'err' }, msg),
-    r
-      ? [!sent && !closed && h('button', { class: 'btn', disabled: left > 0, onclick: () => saveReport({ submit: true }) }, left ? `제출하기 (${left}개 남음)` : '제출하기'),
-         sent && h('p', { class: 'hint' }, closed ? '제출했어요. 체험이 끝나서 더 고칠 수 없어요.' : '제출했어요. 체험이 끝나기 전까지는 고칠 수 있어요.'),
-         !closed && h('button', { class: 'btn ghost', onclick: makeReport }, '처음부터 다시 만들기')]
-      : [closed ? h('p', { class: 'hint' }, '체험이 끝나서 보고서를 만들 수 없어요.')
-          : [!memoCount() && h('p', { class: 'hint' }, '미션마다 메모를 쓰면 보고서가 채워져요. 메모 탭에서 먼저 써줘.'),
-             h('button', { class: 'btn', onclick: makeReport }, '보고서 만들기')]]);
+    !sent && !closed && h('button', { class: 'btn', disabled: left > 0, onclick: () => saveReport({ submit: true }) }, left ? `제출하기 (${left}개 남음)` : '제출하기'),
+    sent && h('p', { class: 'hint' }, closed ? '제출했어요. 체험이 끝나서 더 고칠 수 없어요.' : '제출했어요. 체험이 끝나기 전까지는 고칠 수 있어요.'));
 }
 
 

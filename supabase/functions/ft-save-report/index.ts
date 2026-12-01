@@ -13,6 +13,7 @@ serve(async (b) => {
 
   const content = { ...r.content };
   for (const k of KEYS) if (typeof b[k] === 'string') content[k] = b[k].trim().slice(0, 2000);
+  if (b.custom && typeof b.custom === 'object') content.custom = Object.fromEntries(KEYS.map((k) => [k, !!b.custom[k]])); // 직접 고친 문단
   if (b.confirmed && typeof b.confirmed === 'object') {
     content.confirmed = Object.fromEntries(KEYS.map((k) => [k, !!b.confirmed[k]]));
   }
