@@ -39,9 +39,10 @@ async function start() {
   me ? (setMe(me), afterRegistered()) : pickScreen();
 }
 
-// ===== 등록 후: 사진 · 인터뷰 · 보고서 탭 (언제든 자유롭게 오감) =====
+// ===== 등록 후: 사진 · 메모 · 보고서 탭 (언제든 자유롭게 오감) =====
 let status, tab = 'photos';
 const ids = () => ({ trip_id: tripId, student_id: me.id, device_id: deviceId });
+const memoCount = () => (status.memo ? 1 : 0) + status.missions.filter((m) => m.reflection).length;
 const photoCount = () => status.missions.reduce((n, m) => n + m.photos.length, 0);
 
 async function afterRegistered() {
@@ -52,18 +53,20 @@ async function afterRegistered() {
     return errorScreen(e.message, afterRegistered);
   }
   go('photos');
+  startChat();
 }
 
-const TABS = ['photos', 'interview', 'report'];
+const TABS = ['photos', 'memo', 'report', 'ask'];
 function renderTabs() {
   const n = photoCount();
-  const done = { photos: n > 0, interview: status.final_done, report: status.report?.status === 'submitted' };
-  const label = { photos: n ? `사진 ${n}장` : '사진', interview: '인터뷰', report: '보고서' };
+  const done = { photos: n > 0, memo: !!status.memo || status.missions.some((m) => m.reflection), report: status.report?.status === 'submitted', ask: false };
+  const label = { photos: n ? `사진 ${n}장` : '사진', memo: '메모', report: '보고서', ask: '채팅' };
   document.querySelector('.steps').hidden = false;
   document.querySelectorAll('.steps span').forEach((el, i) => {
     const k = TABS[i];
     el.className = [tab === k && 'now', done[k] && 'done'].filter(Boolean).join(' ');
     el.textContent = label[k];
+    if (k === 'ask' && unread) el.classList.add('dot');
     el.setAttribute('role', 'tab'); el.tabIndex = 0;
     el.onclick = () => go(k);
     el.onkeydown = (e) => { if (e.key === 'Enter') el.onclick(); };
@@ -72,7 +75,8 @@ function renderTabs() {
 function go(k) {
   tab = k;
   renderTabs();
-  ({ photos: photosTab, interview: interviewTab, report: reportTab })[k]();
+  ({ photos: photosTab, memo: memoTab, report: reportTab, ask: askTab })[k]();
+  if (k === 'ask') markRead();
   window.scrollTo(0, 0);
 }
 const redraw = (k) => { renderTabs(); if (tab === k) go(k); }; // 다른 탭으로 옮겨 갔으면 그 화면을 건드리지 않음
@@ -94,15 +98,81 @@ lo.onclick = async () => {
     lo.disabled = false; loArmed = false; lo.textContent = '로그아웃';
     return errorScreen(e.message, () => go(tab));
   }
-  Object.assign(chat, { started: false, history: [], item: null, loading: false, err: null, writing: false, draft: '' });
+  for (const k of Object.keys(drafts)) delete drafts[k];
   for (const k of Object.keys(pending)) delete pending[k];
-  editing = null; status = null; tab = 'photos';
+  editing = null; status = null; tab = 'photos'; stopChat();
   setMe(null);
   lo.disabled = false; loArmed = false; lo.textContent = '로그아웃';
   pickScreen();
 };
 
-// ---- 사진 탭: 다 안 찍어도 됨, 올려도 인터뷰가 따라붙지 않음
+// ---- 문의 탭 + 공지: 선생님 공지는 팝업, 질문은 1:1 (10초마다 새 글 확인)
+let askTo = '', cmsgs = [], cTimer = null, cGen = 0, unread = false, askDraft = '', askErr = '';
+const seenKey = (k) => `ft_${k}_${tripId}`;
+const tsOf = (arr) => arr.reduce((a, m) => (m.created_at > a ? m.created_at : a), '');
+
+async function pollChat(text) {  // text 가 있으면 askTo 선생님께 보냄
+  if (!me || !status) return;
+  try {
+    cmsgs = (await callFn('chat', { ...ids(), ...(text != null ? { text, to: askTo } : {}) })).messages;
+    askErr = '';
+  } catch (e) { if (text != null) { askErr = e.message; throw e; } return; }
+  const notice = cmsgs.filter((m) => m.kind === 'notice');
+  const seenN = store.get(seenKey('notice')) ?? '';
+  const fresh = notice.filter((m) => m.created_at > seenN);
+  if (fresh.length) { store.set(seenKey('notice'), tsOf(fresh)); popNotice(fresh[fresh.length - 1]); }
+  const replies = cmsgs.filter((m) => m.kind === 'chat' && m.sender === 'teacher');
+  unread = tab !== 'ask' && tsOf(replies) > (store.get(seenKey('read')) ?? '');
+  if (tab === 'ask') { markRead(); paintAsk(); } else renderTabs();
+}
+// 채팅 화면을 보는 중에는 3초, 다른 화면에서는 10초마다 새 글을 확인 (공지 팝업·새 답장 표시용)
+function startChat() {
+  stopChat();
+  const gen = cGen;
+  const tick = async () => { if (!document.hidden) await pollChat(); if (gen === cGen) cTimer = setTimeout(tick, tab === 'ask' ? 3000 : 10000); };
+  tick();
+}
+function stopChat() { cGen++; clearTimeout(cTimer); cmsgs = []; unread = false; }
+function markRead() { store.set(seenKey('read'), tsOf(cmsgs.filter((m) => m.sender === 'teacher'))); unread = false; renderTabs(); }
+
+function popNotice(m) {
+  document.querySelector('.notice-pop')?.remove();
+  const pop = h('div', { class: 'notice-pop', role: 'alertdialog', 'aria-label': '선생님 공지' },
+    h('div', { class: 'box' }, h('b', {}, `[${m.sender_name ?? '선생님'}] 공지`), h('p', {}, m.body), h('button', { class: 'btn', onclick: () => pop.remove() }, '확인했어요')));
+  document.body.append(pop);
+}
+
+function paintAsk() {
+  const box = document.getElementById('msgs');
+  if (!box) return;
+  const hm = (iso) => new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  box.replaceChildren(...(cmsgs.length ? cmsgs.map((m) => h('div', { class: 'bub ' + (m.kind === 'notice' ? 'notice' : m.sender === 'student' ? 'me' : 'ai') },
+    h('small', {}, (m.kind === 'notice' ? `[${m.sender_name ?? '선생님'}] 공지` : m.sender === 'student' ? '나' + (m.to_teacher ? ' → ' + m.to_teacher : '') : (m.sender_name ?? '선생님')) + ' · ' + hm(m.created_at)), m.body))
+    : [h('p', { class: 'hint' }, '아직 공지나 대화가 없어요. 궁금한 게 있으면 아래에 써서 보내 줘.')]));
+}
+function askTab() {
+  const closed = !status.trip.is_open;
+  const ta = h('textarea', { rows: 2, maxlength: 300, placeholder: '선생님께 보낼 말을 써줘', 'aria-label': '질문 쓰기', oninput: (e) => { askDraft = e.target.value; } }, askDraft);
+  const err = h('p', { class: 'err' }, askErr);
+  const who = h('div', { class: 'chips', role: 'group', 'aria-label': '받는 선생님' });
+  const paintWho = () => who.replaceChildren(h('span', { class: 'hint' }, '받는 선생님'), ...['', ...(CONFIG.teachers ?? [])].map((n) => h('button', { type: 'button', class: 'chip' + (askTo === (n && n + ' 선생님') ? ' on' : ''),
+    onclick: () => { askTo = n && n + ' 선생님'; paintWho(); } }, n || '아무 선생님')));
+  paintWho();
+  const btn = h('button', { class: 'btn', onclick: async () => {
+    if (!askDraft.trim()) return;
+    btn.disabled = true; err.textContent = '';
+    try { await pollChat(askDraft); askDraft = ''; ta.value = ''; } catch (e) { err.textContent = e.message; }
+    btn.disabled = false;
+  } }, '보내기');
+  show(
+    h('p', { class: 'q' }, '공지 · 선생님과 채팅'),
+    h('p', { class: 'hint' }, '선생님 공지가 여기에 모여요. 쓴 글은 선생님께만 가고, 답은 이 화면에 바로 떠요.'),
+    h('div', { class: 'chat', id: 'msgs' }),
+    closed ? h('p', { class: 'hint' }, '체험이 끝나서 더 보낼 수 없어요.') : [who, ta, err, btn]);
+  paintAsk();
+}
+
+// ---- 사진 탭: 다 안 찍어도 됨, 메모는 메모 탭에서
 const MAX_PHOTOS = 2;
 const pending = {}; // mission_id → { file, state: 'uploading' | 'failed', msg }
 let confirmDel = null;
@@ -111,9 +181,9 @@ function photosTab() {
   const closed = !status.trip.is_open;
   show(
     h('p', { class: 'q' }, '오늘의 사진'),
-    h('p', { class: 'hint' }, closed ? '체험이 끝나서 사진을 더 올릴 수 없어요.' : '미션마다 1~2장 올려줘. 다 찍지 않아도 되고, 학교에 돌아가서 올려도 돼요.'),
-    ...status.missions.map((m) => card(m, closed)),
-    h('button', { class: 'btn', onclick: () => go('interview') }, '다음: 마지막 인터뷰'));
+    h('p', { class: 'hint' }, closed ? '체험이 끝나서 더 올리거나 쓸 수 없어요.' : '미션마다 사진을 1~2장 올려줘. 다 찍지 않아도 되고, 학교에 돌아가서 올려도 돼요.'),
+    ...(status.missions.length ? status.missions.map((m) => card(m, closed)) : [h('p', { class: 'hint' }, '선생님이 아직 사진 미션을 만들지 않았어요. 메모만 써도 돼요.')]),
+    h('button', { class: 'btn', onclick: () => go('memo') }, '다음: 메모 쓰기'));
 }
 
 function card(m, closed) {
@@ -135,6 +205,47 @@ function card(m, closed) {
     !closed && !p && m.photos.length < MAX_PHOTOS && h('div', { class: 'row' },
       h('button', { class: 'btn', style: 'flex:1', onclick: () => pick(m, true) }, '찍기'),
       h('button', { class: 'btn ghost', style: 'flex:1', onclick: () => pick(m, false) }, '앨범')));
+}
+
+// 메모 탭: 보고서에 쓸 거리를 적어 두는 곳 (AI 없이 학생이 직접 쓴 글이 보고서의 바탕이 됨)
+const drafts = {}; // 'free' 또는 mission_id → 쓰는 중인 글 (다른 탭에 갔다 와도 유지)
+
+// m: 미션 또는 자유 메모({ id: 'free', title, text })
+function memoCard(m, closed) {
+  const key = m.id, saved = m.reflection ?? '';
+  const cur = drafts[key] ?? saved;
+  const note = h('p', { class: m.rerr ? 'err' : 'hint' }, m.rerr || (saved && cur.trim() === saved.trim() ? '저장됐어요' : ''));
+  const btn = h('button', { class: 'btn', disabled: cur.trim() === saved.trim() || null, onclick: () => saveReflect(m, btn) }, '메모 저장');
+  const ta = h('textarea', { rows: m.id === 'free' ? 5 : 3, 'aria-label': `${m.title} 메모`, placeholder: '메모', disabled: closed || null, oninput: (e) => {
+    drafts[key] = e.target.value; m.rerr = null;
+    const d = e.target.value.trim() !== saved.trim();
+    btn.disabled = !d; note.className = 'hint';
+    note.textContent = d ? '저장을 눌러야 저장돼요' : '저장됐어요';
+  } }, cur);
+  return h('div', { class: 'mission ' + (saved ? 'done' : '') },
+    h('div', { class: 'm-head' }, h('div', {}, h('b', {}, m.title)), saved ? h('span', { class: 'tick' }, '메모함') : null),
+    ta, note, !closed && btn);
+}
+
+function memoTab() {
+  const closed = !status.trip.is_open;
+  const cards = [{ id: 'free', title: '오늘의 메모', reflection: status.memo ?? '' }, ...status.missions];
+  const n = cards.filter((m) => m.reflection).length;
+  show(
+    h('p', { class: 'q' }, '메모'),
+    h('p', { class: 'hint' }, closed ? '체험이 끝나서 더 쓸 수 없어요.' : `보고 듣고 해본 것, 느낀 점을 편하게 적어 둬요. 여기 적은 메모가 보고서에 들어가요. (${n}개 씀)`),
+    ...cards.map((m) => memoCard(m, closed)),
+    h('button', { class: 'btn', onclick: () => go('report') }, '다음: 보고서 보기'));
+}
+
+async function saveReflect(m, btn) {
+  btn.disabled = true; btn.textContent = '저장 중…';
+  try {
+    const r = await callFn('reflect', { ...ids(), mission_id: m.id === 'free' ? null : m.id, text: drafts[m.id] });
+    if (m.id === 'free') status.memo = r.text; else m.reflection = r.text;
+    delete drafts[m.id]; m.rerr = null;
+  } catch (e) { m.rerr = e.message || '저장하지 못했어요. 다시 눌러줘.'; }
+  redraw('memo');
 }
 
 function pick(m, camera) {
@@ -172,73 +283,15 @@ async function delPhoto(m, ph) {
   delete m.err;
 }
 
-// ---- 인터뷰 탭: 마지막에 한 번 (AI가 올린 사진 전체를 보고 묻고, 마무리 질문 2개)
-const chat = { started: false, history: [], item: null, loading: false, err: null, writing: false, draft: '' };
-
-function qaList() {
-  const qa = status.qa ?? [];
-  if (!qa.length) return h('p', { class: 'hint' }, '아직 인터뷰에서 답한 내용이 없어요.');
-  return h('div', { class: 'qa' }, qa.map((x) => h('div', {}, h('p', { class: 'qq' }, x.question), h('p', { class: 'aa' }, x.answer))));
-}
-
-function interviewTab() {
-  if (status.final_done) {
-    return show(
-      h('p', { class: 'q' }, '인터뷰 끝!'),
-      h('p', { class: 'hint' }, '답한 내용은 보고서 미리보기에서도 볼 수 있어요.'),
-      qaList(),
-      h('button', { class: 'btn', onclick: () => go('report') }, '보고서 보러 가기'));
-  }
-  if (!status.trip.is_open) return show(h('p', { class: 'hint' }, '체험이 끝나서 인터뷰를 할 수 없어요.'));
-  if (!chat.started) {
-    const n = photoCount();
-    return show(
-      h('p', { class: 'q' }, '마지막 인터뷰'),
-      h('p', {}, n ? `올린 사진 ${n}장을 보고 AI가 질문해요.` : '올린 사진이 없어서 마무리 질문만 나와요.'),
-      h('p', { class: 'hint' }, '한 번에 하나씩 묻고, 보기를 고르거나 짧게 써도 돼요. 모르면 "모르겠어요"를 눌러도 돼요.'),
-      !n && h('button', { class: 'btn ghost', onclick: () => go('photos') }, '사진 먼저 올리러 가기'),
-      h('button', { class: 'btn', onclick: () => talk() }, status.qa?.length ? '이어서 하기' : '인터뷰 시작'));
-  }
-  show(h('p', { class: 'q' }, '마지막 인터뷰'), chatBox());
-}
-
-async function talk(extra = {}) {
-  chat.started = true; chat.loading = true; chat.err = null;
-  redraw('interview');
-  try {
-    const r = await callFn('interview', { ...ids(), ...extra });
-    Object.assign(chat, { history: r.history, item: r.item, writing: false, draft: '' });
-    status.qa = r.history;
-    if (r.done) status.final_done = true;
-  } catch (e) { chat.err = e.message; }
-  chat.loading = false;
-  redraw('interview');
-}
-
-function chatBox() {
-  const c = chat;
-  const say = (text) => talk({ interview_id: c.item.id, answer: text });
-  const ready = c.item && !c.loading;
-  return h('div', { class: 'chat' },
-    c.history.flatMap((x) => [h('div', { class: 'bub ai' }, x.question), h('div', { class: 'bub me' }, x.answer)]),
-    c.item && h('div', { class: 'bub ai' }, c.item.question),
-    c.loading && h('p', { class: 'hint' }, '질문 생각 중…'),
-    c.err && h('p', { class: 'err' }, c.err),
-    c.err && !c.item && h('button', { class: 'btn ghost', onclick: () => talk() }, '다시 해볼게'),
-    ready && c.writing && h('div', { class: 'write' },
-      h('textarea', { rows: 2, placeholder: '짧게 써도 돼!', 'aria-label': '답 쓰기', oninput: (e) => { c.draft = e.target.value; } }, c.draft ?? ''),
-      h('p', { class: 'hint' }, '키보드의 마이크 버튼을 누르면 말로 입력돼요'),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn', style: 'flex:1', onclick: () => c.draft?.trim() && say(c.draft) }, '보내기'),
-        h('button', { class: 'btn ghost', style: 'flex:1', onclick: () => { c.writing = false; redraw('interview'); } }, '취소'))),
-    ready && !c.writing && h('div', { class: 'choices' },
-      c.item.choices.map((t) => h('button', { onclick: () => say(t) }, t)),
-      h('button', { class: 'alt', onclick: () => { c.writing = true; redraw('interview'); } }, '직접 쓰기'),
-      h('button', { class: 'alt', onclick: () => say('모르겠어요') }, '모르겠어요')));
-}
-
 // ---- 보고서 탭: 미리보기 (올린 사진과 답한 내용이 모여 보임, 만들면 문단 확인·제출)
 const SECTIONS = [['activity', '활동 내용'], ['learned', '알게 된 점'], ['feeling', '느낀 점'], ['career', '진로와 연결']];
+// 비어 있는 문단에 보이는 쓰기 힌트 (메모에 없던 부분은 여기서 직접 한두 줄 쓰면 돼요)
+const EMPTY = {
+  activity: '(비어 있어요) 오늘 무엇을 보고 해봤는지 적어 보세요. 예: ~를 봤다, ~를 직접 해봤다.',
+  learned: '(비어 있어요) 새로 알게 된 점을 적어 보세요. 예: ~는 ~라는 걸 알게 됐다.',
+  feeling: '(비어 있어요) 그때 어떤 느낌이었는지 적어 보세요. 예: 신기했다, 생각보다 힘들었다.',
+  career: '(비어 있어요) 내 진로와 이어 보세요. 예: 이 일을 하려면 ~가 필요할 것 같다.',
+};
 let editing = null;
 
 async function makeReport() {
@@ -255,6 +308,15 @@ async function saveReport(patch) {
     editing = null;
     redraw('report');
   } catch (e) { reportTab(e.message); }
+}
+
+// 보고서 미리보기: 미션별 사진과 내가 쓴 느낀 점
+function missionNotes() {
+  const rows = [...(status.memo ? [{ title: '오늘의 메모', photos: [], reflection: status.memo }] : []), ...status.missions.filter((m) => m.photos.length || m.reflection)];
+  if (!rows.length) return h('p', { class: 'hint' }, '아직 올린 사진이나 메모가 없어요. 사진·메모 탭에서 채워 줘.');
+  return h('div', { class: 'notes' }, rows.map((m) => h('div', { class: 'note' },
+    m.photos[0] && h('img', { src: m.photos[0].url, alt: m.title }),
+    h('div', {}, h('b', {}, m.title), h('p', {}, m.reflection || '(메모를 아직 안 썼어요)')))));
 }
 
 function photoGrid() {
@@ -278,7 +340,7 @@ function reportTab(msg) {
     }
     return h('div', { class: 'para' + (conf[k] ? ' ok' : '') },
       h('h4', {}, label, conf[k] ? h('span', {}, '확인') : null),
-      h('p', {}, c[k] || '(이 부분은 인터뷰에 내용이 없어요. 고칠래요를 눌러 한 줄 써도 돼요.)'),
+      h('p', { style: 'white-space:pre-line' }, c[k] || EMPTY[k]),
       !closed && h('div', { class: 'acts' },
         !conf[k] && h('button', { class: 'ok', onclick: () => saveReport({ confirmed: { ...conf, [k]: true } }) }, '맞아요'),
         h('button', { class: 'edit', onclick: () => { editing = k; reportTab(); } }, '고칠래요')));
@@ -286,11 +348,11 @@ function reportTab(msg) {
 
   const guide = h('div', { class: 'guide' },
     h('b', {}, '보고서 미리보기'),
-    h('p', {}, '내가 올린 사진과 인터뷰에서 답한 내용이 아래 보고서에 이렇게 모여요. 사진과 인터뷰를 다 채우지 않아도 되지만, 채울수록 보고서가 풍성해져요.'),
+    h('p', {}, '내가 쓴 메모와 올린 사진이 아래 보고서에 이렇게 들어가요. 비어 있는 문단은 고칠래요를 눌러 직접 써도 돼요.'),
     h('div', { class: 'todos' },
       todoRow('사진', photoCount() ? `${photoCount()}장 올림` : '아직', 'photos'),
-      todoRow('마지막 인터뷰', status.final_done ? '완료' : '아직', 'interview'),
-      todoRow('보고서', sent ? '제출함' : r ? '확인 중' : '아직 안 만듦', 'report')));
+      todoRow('메모', `${memoCount()}개 씀`, 'memo'),
+            todoRow('보고서', sent ? '제출함' : r ? '확인 중' : '아직 안 만듦', 'report')));
 
   show(
     guide,
@@ -299,17 +361,17 @@ function reportTab(msg) {
       h('p', { class: 'hint' }, `${me.class_no} ${me.name}`),
       h('div', { class: 'para ok' }, h('h4', {}, '체험 개요'),
         h('p', { style: 'white-space:pre-line' }, c?.overview ?? `체험: ${status.trip.title}${status.trip.place ? '\n장소: ' + status.trip.place : ''}`)),
-      r ? SECTIONS.map(para) : [h('h4', { class: 'sub' }, '내가 답한 내용'), qaList()],
-      h('h4', { class: 'sub' }, '내가 올린 사진'),
-      photoGrid(),
-      r && h('details', {}, h('summary', {}, '내가 답한 내용 다시 보기'), qaList())),
+      r && SECTIONS.map(para),
+      h('h4', { class: 'sub' }, '미션별 사진과 메모'),
+      missionNotes(),
+      null),
     msg && h('p', { class: 'err' }, msg),
     r
       ? [!sent && !closed && h('button', { class: 'btn', disabled: left > 0, onclick: () => saveReport({ submit: true }) }, left ? `제출하기 (${left}개 남음)` : '제출하기'),
          sent && h('p', { class: 'hint' }, closed ? '제출했어요. 체험이 끝나서 더 고칠 수 없어요.' : '제출했어요. 체험이 끝나기 전까지는 고칠 수 있어요.'),
          !closed && h('button', { class: 'btn ghost', onclick: makeReport }, '처음부터 다시 만들기')]
       : [closed ? h('p', { class: 'hint' }, '체험이 끝나서 보고서를 만들 수 없어요.')
-          : [!status.final_done && h('p', { class: 'hint' }, '인터뷰를 먼저 하면 보고서 내용이 더 채워져요. 지금 만들어도 돼요.'),
+          : [!memoCount() && h('p', { class: 'hint' }, '미션마다 메모를 쓰면 보고서가 채워져요. 메모 탭에서 먼저 써줘.'),
              h('button', { class: 'btn', onclick: makeReport }, '보고서 만들기')]]);
 }
 

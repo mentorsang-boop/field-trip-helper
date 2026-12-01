@@ -10,7 +10,7 @@ const ls = {
 
 function seed() {
   const trip = 'demo-trip';
-  const d = { trips: [], trip_secrets: [], checkpoints: [], students: [], checkins: [], missions: [], photos: [], interview: [], reports: [] };
+  const d = { trips: [], trip_secrets: [], checkpoints: [], students: [], checkins: [], missions: [], photos: [], interview: [], reports: [], reflections: [] };
   d.trips.push({ id: trip, title: '제빵 공장 현장체험학습 (예시)', place: '○○제과 공장', starts_at: '2026-12-03T04:00:00.000Z', ends_at: '2026-12-03T07:30:00.000Z',
     lat: 37.5665, lng: 126.978, radius_m: 300, is_open: true, created_by: 'demo', created_at: now() });
   addTripDefaults(d, trip);
@@ -25,9 +25,7 @@ function seed() {
 function addTripDefaults(d, tripId) {
   d.trip_secrets.push({ trip_id: tripId, qr_secret: uid() });
   ['현장 도착'].forEach((name, i) => d.checkpoints.push({ id: uid(), trip_id: tripId, name, sort: i + 1, is_active: false }));
-  [['📍', '도착한 곳', '도착해서 처음 본 장소를 찍어요', '장소 소개'], ['🔧', '일하는 모습', '장비, 작업 과정, 일하는 사람을 찍어요', '활동 내용'],
-    ['⭐', '기억에 남는 장면', '오늘 가장 인상 깊은 순간', '느낀 점'], ['🙋', '직접 해본 것', '내가 직접 만져보거나 해본 것을 찍어요', '체험 활동']]
-    .forEach(([emoji, title, guide, report_section], i) => d.missions.push({ id: uid(), trip_id: tripId, sort: i + 1, emoji, title, guide, report_section }));
+  // 기본 미션은 만들지 않는다 (교사가 체험 설정에서 직접 만듦)
 }
 
 let db;
@@ -35,6 +33,9 @@ const sync = () => {
   try { db = JSON.parse(ls.get(KEY)) || db; } catch { /* 그대로 */ }
   if (!db) { db = seed(); save(); }
   // 공통 명단(체험과 따로 한 번만): 예전 데모 데이터에는 없으므로 첫 체험의 명단으로 채운다
+  db.reflections ??= [];
+  db.messages ??= [];
+  db.students.forEach((x) => { x.absent ??= false; });
   if (!db.roster) { db.roster = db.students.slice(0, 18).map((x) => ({ id: uid(), class_no: x.class_no, number: x.number, name: x.name, created_by: 'demo' })); save(); }
 };
 const save = () => ls.set(KEY, JSON.stringify(db));
@@ -51,12 +52,14 @@ const DEFAULTS = {
   photos: () => ({ created_at: now(), interview_done: false }),
   interview: () => ({ created_at: now(), answer: null, kind: 'ai' }),
   reports: () => ({ status: 'draft', gen_count: 0, updated_at: now() }),
+  messages: () => ({ created_at: now() }),
 };
 
 function removeTrip(id) {
   const sids = db.students.filter((s) => s.trip_id === id).map((s) => s.id);
   db.photos.filter((p) => sids.includes(p.student_id)).forEach((p) => ls.set('ft_demo_file:' + p.storage_path, null));
-  for (const t of ['checkins', 'photos', 'interview', 'reports']) db[t] = db[t].filter((r) => !sids.includes(r.student_id));
+  for (const t of ['checkins', 'photos', 'interview', 'reports', 'reflections']) db[t] = (db[t] ?? []).filter((r) => !sids.includes(r.student_id));
+  db.messages = (db.messages ?? []).filter((r) => r.trip_id !== id);
   for (const t of ['checkpoints', 'students', 'missions', 'trip_secrets']) db[t] = db[t].filter((r) => r.trip_id !== id);
 }
 
@@ -237,6 +240,7 @@ const fns = {
     const list = db.students.filter((x) => x.trip_id === trip_id);
     const s = list.find((x) => norm(x.name) === norm(name) && (class_no ? x.class_no === String(class_no) && x.number === Number(number) : hakbunOf(x.class_no, x.number) === want))
       ?? fail(404, '명단에서 찾을 수 없어요. 반·번호와 이름을 다시 확인해 줘. 계속 안 되면 선생님께 말해줘.');
+    if (s.absent) fail(403, '오늘 체험 참여 명단에 없어요. 선생님께 말해줘.');
     const done = { ok: true, student_id: s.id, name: s.name, class_no: s.class_no };
     if (s.device_id === device_id) return done;
     if (s.device_id) fail(409, '이미 다른 폰에서 등록된 학번이에요. 선생님께 말해주세요.');
@@ -294,14 +298,36 @@ const fns = {
     const rep = db.reports.find((r) => r.student_id === s.id);
     return {
       trip: { title: t.title, place: t.place, is_open: t.is_open },
+      memo: (db.reflections ?? []).find((r) => r.student_id === s.id && r.mission_id == null)?.text ?? '',
       checked: db.checkins.filter((c) => c.student_id === s.id).map((c) => c.checkpoint_id),
       final_done: db.interview.filter((r) => r.student_id === s.id && r.kind === 'final' && r.answer != null).length >= 2,
       qa: db.interview.filter((r) => r.student_id === s.id && r.answer != null).sort((a, b) => a.turn - b.turn).map((r) => ({ question: r.question, answer: r.answer })),
       report: rep ? { content: rep.content, status: rep.status } : null,
       missions: db.missions.filter((m) => m.trip_id === s.trip_id).sort((a, b) => a.sort - b.sort).map((m) => ({
-        ...m, photos: photos.filter((p) => p.mission_id === m.id).map((p) => ({ id: p.id, url: ls.get('ft_demo_file:' + p.storage_path) })),
+        ...m, reflection: (db.reflections ?? []).find((r) => r.student_id === s.id && r.mission_id === m.id)?.text ?? '', photos: photos.filter((p) => p.mission_id === m.id).map((p) => ({ id: p.id, url: ls.get('ft_demo_file:' + p.storage_path) })),
       })),
     };
+  },
+  chat(b) {
+    const s = student(b);
+    if (typeof b.text === 'string') {
+      const body = b.text.trim().slice(0, 300);
+      if (!body) fail(400, '내용을 써줘.');
+      openOnly(s, '더 보낼');
+      db.messages.push({ id: uid(), trip_id: s.trip_id, student_id: s.id, sender: 'student', kind: 'chat', body, to_teacher: b.to || null, created_at: now() });
+    }
+    return { messages: db.messages.filter((m) => m.trip_id === s.trip_id && (m.student_id == null || m.student_id === s.id))
+      .sort((a, c) => (a.created_at < c.created_at ? -1 : 1)).slice(-60).map(({ id, sender, sender_name, to_teacher, kind, body, created_at }) => ({ id, sender, sender_name, to_teacher, kind, body, created_at })) };
+  },
+  reflect(b) {
+    const s = student(b);
+    openOnly(s, '더 고칠');
+    db.reflections ??= [];
+    const text = typeof b.text === 'string' ? b.text.trim().slice(0, 1000) : '';
+    const mid = b.mission_id ?? null;
+    db.reflections = db.reflections.filter((r) => !(r.student_id === s.id && (r.mission_id ?? null) === mid));
+    if (text) db.reflections.push({ student_id: s.id, mission_id: mid, text });
+    return { text };
   },
   interview(b) {
     const s = student(b);
@@ -319,13 +345,20 @@ const fns = {
     const ai = qa.filter((r) => r.kind === 'ai').map((r) => r.answer);
     const finals = db.interview.filter((r) => r.student_id === s.id && r.kind === 'final').sort((a, b) => a.turn - b.turn);
     const ok = (a) => a && !DONT_KNOW.includes(a.trim());
-    // 데모: AI 대신 학생 답을 그대로 이어 붙인 예시 문장
+    // 데모: AI 없이 학생이 쓴 글을 그대로 모은 보고서 (실서버에서도 AI가 안 되면 같은 방식)
+    const refl = db.reflections ?? [];
+    const reflections = [
+      ...db.missions.filter((m) => m.trip_id === s.trip_id).sort((a, b) => a.sort - b.sort)
+        .map((m) => ({ title: m.title, text: refl.find((r) => r.student_id === s.id && r.mission_id === m.id)?.text ?? '' })),
+      { title: '', text: refl.find((r) => r.student_id === s.id && r.mission_id == null)?.text ?? '' },
+    ].filter((r) => r.text);
     const content = {
       overview: `일시: 2026년 12월 3일 (목) 13:00 ~ 16:30\n장소: ${t.place ?? ''}`,
-      activity: ai.length ? `${t.place}에서 체험을 했다. ${ai.slice(0, 2).join(', ')}에 대해 이야기했다.` : '',
-      learned: ok(finals[1]?.answer) ? `오늘 ${finals[1].answer}을(를) 새로 알게 되었다.` : '',
-      feeling: ai.length > 2 ? `체험하면서 ${ai.slice(2).join(', ')}고 느꼈다.` : '',
-      career: ok(finals[0]?.answer) ? `이 일을 직업으로 한다면 '${finals[0].answer}'는 생각이 들었다.` : '',
+      activity: reflections.map((r) => (r.title ? `[${r.title}] ${r.text}` : r.text)).join('\n'),
+      learned: ok(finals[1]?.answer) ? `오늘 새로 알게 된 점은 ${finals[1].answer}` : '',
+      feeling: '',
+      career: ok(finals[0]?.answer) ? `이 일을 직업으로 하는 것에 대해 '${finals[0].answer}'라고 생각했다.` : '',
+      reflections,
       photo_captions: {},
       confirmed: {},
     };

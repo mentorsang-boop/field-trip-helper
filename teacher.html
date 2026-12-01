@@ -28,7 +28,9 @@
       <button data-page="trips" class="on">체험 목록</button>
       <button data-page="roster">학생 명단</button>
       <span class="sep"></span>
+      <button data-page="attend">출발 전 명단</button>
       <button data-page="board">현황</button>
+      <button data-page="chat" id="chat-tab">공지·채팅</button>
       <button data-page="submit">제출 현황</button>
       <button data-page="settings">체험 설정</button>
       <span class="cur" id="cur-trip"></span>
@@ -63,6 +65,15 @@
       <button class="btn ghost small" id="roster-clear" style="align-self:flex-start">공통 명단 지우기</button>
     </section>
 
+    <!-- 출발 전 명단: 오늘 나가는 학생만 체크 -->
+    <section id="page-attend" class="card" style="margin-top:12px" hidden>
+      <h2>출발 전 명단</h2>
+      <p class="hint">결석한 학생을 눌러 빨간색으로 바꿔 주세요. 결석 학생은 현황·제출 현황·보고서에서 빠지고, 학생 화면에서도 들어올 수 없어요.</p>
+      <div class="count" id="att-count"></div>
+      <div id="att-list"></div>
+      <button class="btn ghost small" id="att-reset" style="align-self:flex-start">전원 참여로 되돌리기</button>
+    </section>
+
     <!-- 현황 -->
     <section id="page-board" class="card" style="margin-top:12px" hidden>
       <div class="linkcard">
@@ -80,6 +91,21 @@
       <div class="count" id="count"></div>
       <p class="hint">초록 = 제출 · 파랑 = 접속함 · 회색 = 아직 · 이름을 누르면 폰 등록 초기화</p>
       <div id="board"></div>
+    </section>
+
+    <!-- 공지 · 학생 문의 -->
+    <section id="page-chat" class="card" style="margin-top:12px" hidden>
+      <h2>공지 보내기</h2>
+      <p class="hint">보내면 학생 화면에 공지 창이 떠요. 학생이 화면을 열어 둔 상태라면 몇 초 안에 보여요.</p>
+      <div><b>보내는 선생님</b> <span class="hint">본인 이름을 누르면 공지 앞에 이름이 붙어요. 다시 누르면 해제돼요.</span></div>
+      <div class="chips" id="notice-names" role="group" aria-label="보내는 선생님"></div>
+      <textarea id="notice-text" rows="3" maxlength="300" placeholder="예: 12시 30분까지 정문 앞에 모여 주세요." style="font-family:var(--f-body);font-size:15px"></textarea>
+      <div class="row"><button class="btn small" id="notice-send">공지 보내기</button><span id="notice-msg" class="hint"></span></div>
+      <div id="notice-list"></div>
+      <h2 style="margin-top:12px">학생 채팅</h2>
+      <p class="hint">학생과 1:1로 주고받는 대화예요. 이 화면을 열어 두면 3초마다 새 글이 들어와요. 모두에게 알릴 내용은 공지로 보내세요.</p>
+      <label class="row" style="gap:6px"><input type="checkbox" id="only-mine"> 내게 온 질문만 보기 <span class="hint">(위에서 내 이름을 체크하면 내 이름으로 온 질문과, 특정 선생님을 지정하지 않은 질문만 보여요)</span></label>
+      <div id="ask-list"></div>
     </section>
 
     <!-- 제출 현황 + 마무리 -->

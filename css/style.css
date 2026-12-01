@@ -268,3 +268,35 @@ input[type=range] { padding: 0; min-height: 32px; accent-color: var(--primary); 
 .st.idle { background: var(--head); color: var(--muted); }
 .linkbtn { background: none; border: 1px solid rgba(255,255,255,.65); color: #fff; padding: 2px 10px; font-size: 13px; cursor: pointer; border-radius: 2px; }
 .top .who { display: flex; gap: 8px; align-items: baseline; }
+
+/* 미션별 느낀 점 */
+.reflect { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.reflect textarea { width: 100%; box-sizing: border-box; min-height: 64px; font-family: var(--f-body); font-size: 16px; }
+.notes { display: flex; flex-direction: column; }
+.note { display: flex; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.note img { width: 84px; height: 84px; object-fit: cover; border: 1px solid var(--line); flex: none; }
+.note p { margin: 4px 0 0; white-space: pre-line; }
+.hintbox { background: #f2f7f4; border: 1px solid var(--line); border-left: 3px solid var(--primary); padding: 8px 10px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.hintbox p { margin: 0; }
+.hintbox .hh { font-weight: 700; }
+
+/* 4개 탭 / 공지·문의 */
+.steps { grid-template-columns: repeat(4, 1fr); }
+.steps span::before { content: none; }
+.msgrow { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid var(--line); padding: 8px 0; }
+.msgrow p, .tmsg p { margin: 2px 0 0; white-space: pre-line; }
+.thread { border: 1px solid var(--line); padding: 10px; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tmsg { padding: 6px 8px; border: 1px solid var(--line); max-width: 85%; }
+.tmsg.student { background: var(--head); }
+.tmsg.teacher { background: var(--primary-soft); margin-left: auto; }
+.notice-pop { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+.notice-pop .box { background: var(--surface); border: 2px solid var(--primary); max-width: 420px; width: 100%; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.notice-pop .box p { margin: 0; white-space: pre-line; font-size: 18px; line-height: 1.5; }
+.chatlist { display: flex; flex-direction: column; gap: 8px; }
+.bub.notice { background: var(--warn-soft); border: 1px solid var(--warn); max-width: 100%; }
+.bub small { display: block; font-size: 12px; opacity: .7; margin-bottom: 2px; }
+.dot::after { content: " ●"; color: #ffd54a; }
+.st.abs { background: var(--miss-soft); color: var(--miss); border-color: var(--miss); text-decoration: line-through; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { min-height: 38px; padding: 4px 12px; border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); cursor: pointer; }
+.chip.on { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }

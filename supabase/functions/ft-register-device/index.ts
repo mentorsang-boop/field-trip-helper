@@ -29,13 +29,14 @@ serve(async ({ action, student_id, trip_id, hakbun, class_no, number, name, devi
   }
   if (!trip_id || !name || !device_id || (!hakbun && !(class_no && number))) throw new AppError(400, '학번과 이름을 모두 골라 줘.');
 
-  const { data: list } = await admin.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip_id);
+  const { data: list } = await admin.from('ft_students').select('id, class_no, number, name, device_id, absent').eq('trip_id', trip_id);
   const want = normHakbun(hakbun);
   const n = Number(number);
   // 드래그로 고른 반·번호를 우선, 없으면 입력한 학번으로 대조
   const s = (list ?? []).find((x) => norm(x.name) === norm(name) &&
     (class_no ? x.class_no === String(class_no) && x.number === n : hakbunOf(x.class_no, x.number) === want));
   if (!s) throw new AppError(404, NOT_FOUND);
+  if (s.absent) throw new AppError(403, '오늘 체험 참여 명단에 없어요. 선생님께 말해줘.');
 
   const done = { ok: true, student_id: s.id, name: s.name, class_no: s.class_no };
   if (s.device_id === device_id) return done;

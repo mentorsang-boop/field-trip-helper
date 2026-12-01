@@ -13,7 +13,7 @@ async function main() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return msg('교사 화면(teacher.html)에서 로그인한 뒤 다시 열어주세요.');
 
-  let q = sb.from('ft_students').select('id, class_no, number, name, trips:ft_trips(title, place)');
+  let q = sb.from('ft_students').select('id, class_no, number, name, absent, trips:ft_trips(title, place)').eq('absent', false);
   q = p.get('student') ? q.eq('id', p.get('student')) : q.eq('trip_id', p.get('trip')).order('class_no').order('number');
   const { data: students } = await q;
   if (!students?.length) return msg('학생을 찾을 수 없어요.');

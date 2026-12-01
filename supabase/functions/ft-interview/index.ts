@@ -63,7 +63,8 @@ async function nextTurn(studentId: string) {
 
   // 마무리 질문이 시작되기 전까지는 AI 질문
   if (finals.length === 0 && list.length < MAX_AI) {
-    const q = await askAi(studentId, list);
+    // AI가 안 되면(키 없음·점검 등) 오류를 보이지 않고 바로 마무리 질문으로 넘어간다
+    const q = await askAi(studentId, list).catch((e) => { console.error('AI 질문 실패', e); return null; });
     if (q) return pack(list, false, await insert({ student_id: studentId, kind: 'ai', turn: list.length + 1, ...q }));
   }
   const f = FINAL[finals.length];

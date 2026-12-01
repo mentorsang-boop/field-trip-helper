@@ -24,3 +24,9 @@ verify_jwt = false
 
 [functions.ft-teacher-login]
 verify_jwt = false
+
+[functions.ft-reflect]
+verify_jwt = false
+
+[functions.ft-chat]
+verify_jwt = false

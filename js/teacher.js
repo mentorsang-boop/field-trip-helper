@@ -11,7 +11,7 @@ const store = {
 };
 const LAST = 'ft_last_trip';
 const byClass = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
-let trip = null, trips = [], students = [], reports = [], roster = [], creating = false, booted = false, delArmed = null;
+let trip = null, trips = [], students = [], everyone = [], reports = [], roster = [], creating = false, booted = false, delArmed = null;
 
 // ===== 로그인 =====
 sb.auth.onAuthStateChange((_e, session) => {
@@ -46,7 +46,7 @@ async function boot() {
 }
 
 // ===== 화면 전환: 체험 목록 · 학생 명단(공통) | 현황 · 제출 현황 · 체험 설정(선택한 체험) =====
-const TRIP_PAGES = ['board', 'submit', 'settings'];
+const TRIP_PAGES = ['attend', 'board', 'chat', 'submit', 'settings'];
 $('pages').onclick = (e) => {
   const page = e.target.dataset.page;
   if (!page) return;
@@ -65,24 +65,27 @@ function showPage(page) {
   $('cur-trip').textContent = trip ? `선택한 체험: ${trip.title}` : '';
   if (page === 'trips') renderTrips();
   if (page === 'roster') renderRoster();
+  if (page === 'attend') loadAttend();
   if (page === 'board') refresh();
+  if (page === 'chat') loadChat();
   if (page === 'submit') loadSubmit();
 }
 
 // ===== 체험 목록: 만들기 · 열기 · 삭제 =====
 async function renderTrips() {
   await loadTrips();
-  const [s, r] = await Promise.all([sb.from('ft_students').select('id, trip_id'), sb.from('ft_reports').select('student_id, status')]);
-  const tripOf = new Map((s.data ?? []).map((x) => [x.id, x.trip_id]));
+  const [s, r] = await Promise.all([sb.from('ft_students').select('id, trip_id, absent'), sb.from('ft_reports').select('student_id, status')]);
+  const going = (s.data ?? []).filter((x) => !x.absent);
+  const tripOf = new Map(going.map((x) => [x.id, x.trip_id]));
   const stat = {};
-  for (const x of s.data ?? []) (stat[x.trip_id] ??= { n: 0, sent: 0 }).n++;
+  for (const x of going) (stat[x.trip_id] ??= { n: 0, sent: 0 }).n++;
   for (const x of r.data ?? []) if (x.status === 'submitted' && tripOf.has(x.student_id)) stat[tripOf.get(x.student_id)].sent++;
   const day = (iso) => iso ? new Date(iso).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }) : '날짜 미정';
   $('trip-list').replaceChildren(...(trips.length ? trips.map((t) => {
     const st = stat[t.id] ?? { n: 0, sent: 0 }, armed = delArmed === t.id;
     return h('div', { class: 'trip' + (trip?.id === t.id ? ' cur' : '') },
       h('div', { class: 'ti' }, h('b', {}, t.title),
-        h('span', { class: 'hint' }, `${t.place ?? '장소 미정'} · ${day(t.starts_at)} · 학생 ${st.n}명 · 제출 ${st.sent}명${t.is_open ? '' : ' · 종료됨'}`)),
+        h('span', { class: 'hint' }, `${t.place ?? '장소 미정'} · ${day(t.starts_at)} · 참여 ${st.n}명 · 제출 ${st.sent}명${t.is_open ? '' : ' · 종료됨'}`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn small', onclick: () => openTrip(t, 'board') }, '열기'),
         h('button', { class: 'btn small ' + (armed ? 'danger' : 'ghost'), onclick: () => { if (armed) removeTrip(t); else { delArmed = t.id; renderTrips(); } } },
@@ -108,7 +111,7 @@ async function removeTrip(t) {
 }
 
 async function openTrip(t, page = 'board') {
-  trip = t; creating = false; delArmed = null;
+  trip = t; creating = false; delArmed = null; msgs = [];
   store.set(LAST, t.id);
   $('trips-msg').textContent = '';
   fillSettings();
@@ -129,8 +132,9 @@ async function syncTripStudents(tripId) {
 // ===== 현황: 학생 접속 주소(QR) + 반별 진행 칸 =====
 async function loadStudents() {
   if (!trip) return;
-  const s = await sb.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip.id).order('class_no').order('number');
-  students = s.data ?? [];
+  const s = await sb.from('ft_students').select('id, class_no, number, name, device_id, absent').eq('trip_id', trip.id).order('class_no').order('number');
+  everyone = s.data ?? [];
+  students = everyone.filter((x) => !x.absent); // 현황·제출·보고서는 오늘 참여하는 학생만
   const ids = students.map((x) => x.id);
   const r = ids.length ? await sb.from('ft_reports').select('student_id, status, submitted_at').in('student_id', ids) : { data: [] };
   reports = r.data ?? [];
@@ -189,6 +193,108 @@ $('qr-open').onclick = async () => {
 $('qr-close').onclick = () => { $('qr-view').hidden = true; };
 
 // 학생 칸 → 기기 초기화
+// ===== 출발 전 명단: 결석 입력 =====
+async function loadAttend() { await loadStudents(); renderAttend(); }
+function renderAttend() {
+  const out = everyone.filter((s) => s.absent).length;
+  $('att-count').replaceChildren(String(everyone.length - out), h('small', {}, ` / ${everyone.length}명 참여 · 결석 ${out}명`));
+  $('att-reset').hidden = !out;
+  if (!everyone.length) { $('att-list').replaceChildren(h('p', { class: 'hint' }, '학생 명단이 없어요. "학생 명단" 탭에서 먼저 올려 주세요.')); return; }
+  $('att-list').replaceChildren(...[...new Set(everyone.map((s) => s.class_no))].sort(byClass).map((k) => {
+    const list = everyone.filter((s) => s.class_no === k), n = list.filter((s) => !s.absent).length;
+    return h('div', { class: 'cls' }, h('h3', {}, `${k} · 참여 ${n}/${list.length}명`),
+      h('div', { class: 'grid' }, list.map((s) => h('button', { class: 'st ' + (s.absent ? 'abs' : 'ok'), 'aria-pressed': String(!!s.absent), onclick: async () => {
+        s.absent = !s.absent; renderAttend();
+        await sb.from('ft_students').update({ absent: s.absent }).eq('id', s.id);
+      } }, s.name, h('small', {}, s.absent ? '결석' : '참여')))));
+  }));
+}
+$('att-reset').onclick = async () => {
+  await sb.from('ft_students').update({ absent: false }).eq('trip_id', trip.id);
+  everyone.forEach((s) => { s.absent = false; }); renderAttend();
+};
+
+// ===== 공지 · 학생 채팅 =====
+const NAME = 'ft_teacher_name'; // 선생님 이름표는 이 브라우저에 기억
+const TEACHERS = CONFIG.teachers;
+let picked = store.get(NAME);
+if (!TEACHERS.includes(picked)) picked = null;
+const myName = () => (picked ? `${picked} 선생님` : null);
+function renderNames() {
+  $('notice-names').replaceChildren(...TEACHERS.map((n) => h('button', { type: 'button', class: 'chip' + (picked === n ? ' on' : ''), 'aria-pressed': String(picked === n),
+    onclick: () => { picked = picked === n ? null : n; store.set(NAME, picked); renderNames(); if (!$('page-chat').hidden) renderChat(); } }, picked === n ? `✓ ${n}` : n)));
+}
+renderNames();
+$('only-mine').onchange = (e) => { onlyMine = e.target.checked; renderChat(); };
+let msgs = [], replyDraft = {}, noticeDel = null;
+const when = (iso) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const nameOf = (id) => { const s = everyone.find((x) => x.id === id); return s ? `${s.class_no} ${s.number ?? ''}번 ${s.name}` : '(알 수 없는 학생)'; };
+
+// 학생별로 마지막 말이 학생이면 "답변 대기"
+let onlyMine = false;
+// 마지막 학생 글이 "내게" 또는 "아무 선생님께" 온 것인지
+const forMe = (t) => { const last = [...t.list].reverse().find((m) => m.sender === 'student'); return !picked || !last?.to_teacher || last.to_teacher === `${picked} 선생님`; };
+function threads() {
+  const by = new Map();
+  for (const m of msgs.filter((x) => x.kind === 'chat')) (by.get(m.student_id) ?? by.set(m.student_id, []).get(m.student_id)).push(m);
+  return [...by.entries()].map(([id, list]) => ({ id, list, waiting: list[list.length - 1].sender === 'student' }))
+    .sort((a, b) => (b.waiting - a.waiting) || (a.list[a.list.length - 1].created_at < b.list[b.list.length - 1].created_at ? 1 : -1));
+}
+function badge() {
+  const n = threads().filter((t) => t.waiting).length;
+  $('chat-tab').textContent = n ? `공지·문의 (${n})` : '공지·문의';
+}
+async function loadChat() {
+  if (!trip) return;
+  if (!everyone.length) await loadStudents();
+  const { data } = await sb.from('ft_messages').select('*').eq('trip_id', trip.id).order('created_at');
+  const sig = (a) => a.length + ':' + (a[a.length - 1]?.id ?? '');
+  const changed = sig(data ?? []) !== sig(msgs);
+  msgs = data ?? [];
+  badge();
+  if (!$('page-chat').hidden && changed) renderChat();
+}
+function renderChat() {
+  const focus = document.activeElement?.dataset?.reply; // 답장을 쓰는 중이면 다시 그려도 그 칸을 유지
+  const notices = msgs.filter((m) => m.kind === 'notice').reverse();
+  $('notice-list').replaceChildren(...notices.map((m) => h('div', { class: 'msgrow' },
+    h('div', {}, h('span', { class: 'hint' }, `${m.sender_name ?? '선생님'} · ${when(m.created_at)}`), h('p', {}, m.body)),
+    h('button', { class: 'btn small ' + (noticeDel === m.id ? 'danger' : 'ghost'), onclick: async () => {
+      if (noticeDel !== m.id) { noticeDel = m.id; return renderChat(); }
+      noticeDel = null; await sb.from('ft_messages').delete().eq('id', m.id); loadChat();
+    } }, noticeDel === m.id ? '정말 삭제' : '삭제'))));
+  const th = threads().filter((t) => !onlyMine || forMe(t));
+  $('ask-list').replaceChildren(...(th.length ? th.map((t) => {
+    const ta = h('textarea', { rows: 2, 'data-reply': t.id, placeholder: '답장 쓰기', oninput: (e) => { replyDraft[t.id] = e.target.value; } }, replyDraft[t.id] ?? '');
+    const send = h('button', { class: 'btn small', onclick: async () => {
+      const body = (replyDraft[t.id] ?? '').trim();
+      if (!body) return;
+      send.disabled = true;
+      await sb.from('ft_messages').insert({ trip_id: trip.id, student_id: t.id, sender: 'teacher', sender_name: myName(), kind: 'chat', body });
+      delete replyDraft[t.id]; loadChat();
+    } }, '답장');
+    if (focus === t.id) setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
+    return h('div', { class: 'thread' },
+      h('div', { class: 'row' }, h('b', {}, nameOf(t.id)), t.waiting ? h('span', { class: 'tag warn' }, '답변 대기') : h('span', { class: 'tag ok' }, '답변함')),
+      t.list.map((m) => h('div', { class: 'tmsg ' + m.sender }, h('span', { class: 'hint' }, `${m.sender === 'student' ? '학생' + (m.to_teacher ? ' → ' + m.to_teacher : '') : (m.sender_name ?? '나')} · ${when(m.created_at)}`), h('p', {}, m.body))),
+      ta, h('div', { class: 'row' }, send));
+  }) : [h('p', { class: 'hint' }, '아직 학생 문의가 없어요.')]));
+}
+$('notice-send').onclick = async () => {
+  const body = $('notice-text').value.trim();
+  if (!body || !trip) return;
+  $('notice-send').disabled = true;
+  const { error } = await sb.from('ft_messages').insert({ trip_id: trip.id, student_id: null, sender: 'teacher', sender_name: myName(), kind: 'notice', body });
+  $('notice-send').disabled = false;
+  $('notice-msg').textContent = error ? '보내지 못했어요: ' + error.message : '보냈어요.';
+  if (!error) { $('notice-text').value = ''; loadChat(); }
+};
+// 열어 둔 동안 새 문의가 오는지 주기적으로 확인 (다른 화면에서도 탭의 숫자가 바뀜)
+(async function chatLoop() {
+  if (trip && !document.hidden && !$('main').hidden) await loadChat().catch(() => {});
+  setTimeout(chatLoop, $('page-chat').hidden ? 12000 : 3000);
+})();
+
 let selected;
 function openStudent(s) {
   selected = s;
@@ -206,15 +312,17 @@ let summary = [];
 async function loadSubmit() {
   renderOpen();
   await loadStudents();
-  const ids = students.map((s) => s.id);
+  const ids = students.map((s) => s.id), missionCount = missions.length;
   if (!ids.length) { $('sub-table').textContent = '학생 명단이 없어요. "학생 명단" 탭에서 먼저 올려 주세요.'; $('sub-summary').textContent = ''; summary = []; return; }
-  const [ph, iv] = await Promise.all([
+  const [ph, iv, rf] = await Promise.all([
     sb.from('ft_photos').select('student_id').in('student_id', ids),
     sb.from('ft_interview').select('student_id').eq('kind', 'final').not('answer', 'is', null).in('student_id', ids),
+    sb.from('ft_reflections').select('student_id').in('student_id', ids),
   ]);
   summary = students.map((s) => ({
     s,
     photos: (ph.data ?? []).filter((x) => x.student_id === s.id).length,
+    notes: (rf.data ?? []).filter((x) => x.student_id === s.id).length,
     final: (iv.data ?? []).filter((x) => x.student_id === s.id).length >= 2,
     report: reports.find((x) => x.student_id === s.id),
   }));
@@ -222,12 +330,12 @@ async function loadSubmit() {
   $('sub-summary').textContent = `보고서 제출 ${sent}/${students.length}명 · 작성 중 ${summary.filter((x) => x.report && x.report.status !== 'submitted').length}명`;
   const tag = (cls, t) => h('span', { class: 'tag ' + cls }, t);
   $('sub-table').replaceChildren(h('table', {},
-    h('tr', {}, ['반', '번호', '이름', '접속', '사진', '인터뷰', '보고서', ''].map((t) => h('th', {}, t))),
+    h('tr', {}, ['반', '번호', '이름', '접속', '사진', '메모', '보고서', ''].map((t) => h('th', {}, t))),
     summary.map((x) => h('tr', {},
       h('td', {}, x.s.class_no), h('td', {}, x.s.number ?? ''), h('td', {}, x.s.name),
       h('td', {}, x.s.device_id ? tag('ok', '접속') : tag('miss', '아직')),
       h('td', {}, `${x.photos}장`),
-      h('td', {}, x.final ? tag('ok', '완료') : tag('warn', '아직')),
+      h('td', {}, `${x.notes}개`),
       h('td', {}, x.report?.status === 'submitted' ? tag('ok', '제출') : x.report ? tag('warn', '작성 중') : tag('miss', '없음')),
       h('td', {}, x.report ? h('a', { href: `report.html?student=${x.s.id}`, target: DEMO ? null : '_blank' }, '보기') : '')))));
 }
@@ -238,9 +346,9 @@ $('print-all').onclick = () => (DEMO ? location.assign(`report.html?trip=${trip.
 $('csv').onclick = async () => {
   if (!summary.length) await loadSubmit();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['반', '번호', '이름', '접속', '사진 수', '인터뷰', '보고서', '제출 시각'];
+  const head = ['반', '번호', '이름', '접속', '사진 수', '메모 수', '보고서', '제출 시각'];
   const lines = summary.map((x) => [
-    x.s.class_no, x.s.number, x.s.name, x.s.device_id ? '접속' : '', x.photos, x.final ? '완료' : '',
+    x.s.class_no, x.s.number, x.s.name, x.s.device_id ? '접속' : '', x.photos, x.notes,
     x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
     x.report?.submitted_at ? new Date(x.report.submitted_at).toLocaleString('ko-KR') : '',
   ]);
@@ -250,7 +358,7 @@ $('csv').onclick = async () => {
 };
 
 function renderOpen() {
-  $('open-state').textContent = trip.is_open ? '지금은 학생이 사진·인터뷰·보고서를 고칠 수 있어요.' : '체험이 종료되어 학생이 더 고칠 수 없어요.';
+  $('open-state').textContent = trip.is_open ? '지금은 학생이 사진·메모·보고서를 고칠 수 있어요.' : '체험이 종료되어 학생이 더 고칠 수 없어요.';
   $('open-toggle').textContent = trip.is_open ? '체험 종료 (학생 수정 잠금)' : '다시 열기';
   $('open-toggle').className = 'btn small ' + (trip.is_open ? 'danger' : '');
   delete $('open-toggle').dataset.armed;
