@@ -1,10 +1,10 @@
 import { CONFIG } from '../config.js';
 import imageCompression from 'https://cdn.jsdelivr.net/npm/browser-image-compression@2.0.2/+esm';
-import { callFn, h, hhmm, sb } from './sb.js';
+import { callFn, h, sb } from './sb.js';
 
 const p = new URLSearchParams(location.search);
 let roster;
-const tripId = p.get('trip'), cpId = p.get('cp'), token = p.get('t');
+const tripId = p.get('trip'); // 학생은 고정 주소로 언제든 들어옴 (출석·위치·시간 제한 없음)
 const app = document.getElementById('app');
 document.getElementById('ver').textContent = 'v' + CONFIG.version;
 
@@ -22,13 +22,9 @@ const setMe = (s) => {
   me = s;
   store.set(meKey, s ? JSON.stringify(s) : null);
   document.getElementById('who').textContent = s ? `${s.class_no} ${s.name}` : '';
+  document.getElementById('logout').hidden = !s;
+  if (!s) document.querySelector('.steps').hidden = true;
 };
-const checkSvg = () => {
-  const d = document.createElement('div');
-  d.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-  return d.firstChild;
-};
-
 function errorScreen(msg, retry) {
   show(h('div', { class: 'center' },
     h('p', { class: 'q' }, ''), h('p', {}, msg),
@@ -38,16 +34,14 @@ function errorScreen(msg, retry) {
 async function start() {
   if (!tripId) return show(h('div', { class: 'center' }, h('p', { class: 'q' }, '선생님이 띄운 QR을 찍어줘')));
   try {
-    roster = await callFn('roster', { trip_id: tripId, cp_id: cpId }); // 체험 정보와 체크포인트만 (학생 명단은 받지 않음)
+    roster = await callFn('roster', { trip_id: tripId }); // 체험 정보와 반 목록만 (학생 이름은 받지 않음)
   } catch (e) { return errorScreen(e.message, start); }
   me ? (setMe(me), afterRegistered()) : pickScreen();
 }
 
-// ===== 등록 후: 출석 · 사진 · 인터뷰 · 보고서 탭 (출석하면 자유롭게 오감) =====
-let status, tab = 'attend';
+// ===== 등록 후: 사진 · 인터뷰 · 보고서 탭 (언제든 자유롭게 오감) =====
+let status, tab = 'photos';
 const ids = () => ({ trip_id: tripId, student_id: me.id, device_id: deviceId });
-const attended = () => status.checked.length > 0;
-const needsCheckin = () => cpId && token && !status.checked.includes(cpId);
 const photoCount = () => status.missions.reduce((n, m) => n + m.photos.length, 0);
 
 async function afterRegistered() {
@@ -57,92 +51,56 @@ async function afterRegistered() {
     if (e.status === 403) { setMe(null); return pickScreen(e.message); }
     return errorScreen(e.message, afterRegistered);
   }
-  go(attended() && !needsCheckin() ? 'photos' : 'attend');
+  go('photos');
 }
 
-const TABS = ['attend', 'photos', 'interview', 'report'];
+const TABS = ['photos', 'interview', 'report'];
 function renderTabs() {
   const n = photoCount();
-  const done = { attend: attended(), photos: n > 0, interview: status.final_done, report: status.report?.status === 'submitted' };
-  const label = { attend: '출석', photos: n ? `사진 ${n}장` : '사진', interview: '인터뷰', report: '보고서' };
+  const done = { photos: n > 0, interview: status.final_done, report: status.report?.status === 'submitted' };
+  const label = { photos: n ? `사진 ${n}장` : '사진', interview: '인터뷰', report: '보고서' };
+  document.querySelector('.steps').hidden = false;
   document.querySelectorAll('.steps span').forEach((el, i) => {
-    const k = TABS[i], locked = k !== 'attend' && !attended();
-    el.className = [tab === k && 'now', done[k] && 'done', locked && 'lock'].filter(Boolean).join(' ');
+    const k = TABS[i];
+    el.className = [tab === k && 'now', done[k] && 'done'].filter(Boolean).join(' ');
     el.textContent = label[k];
     el.setAttribute('role', 'tab'); el.tabIndex = 0;
-    el.onclick = () => go(locked ? 'attend' : k); // 출석 전에는 출석 탭으로
+    el.onclick = () => go(k);
     el.onkeydown = (e) => { if (e.key === 'Enter') el.onclick(); };
   });
 }
 function go(k) {
   tab = k;
   renderTabs();
-  ({ attend: attendTab, photos: photosTab, interview: interviewTab, report: reportTab })[k]();
+  ({ photos: photosTab, interview: interviewTab, report: reportTab })[k]();
   window.scrollTo(0, 0);
 }
 const redraw = (k) => { renderTabs(); if (tab === k) go(k); }; // 다른 탭으로 옮겨 갔으면 그 화면을 건드리지 않음
-
-// ---- 출석 탭
-function attendTab() {
-  if (needsCheckin()) return attendScreen();
-  if (!attended()) {
-    return show(h('div', { class: 'center' }, h('p', { class: 'q' }, '출석을 먼저 해줘'), h('p', {}, '선생님 화면의 QR을 카메라로 찍으면 출석할 수 있어요.')));
-  }
-  show(
-    h('p', { class: 'q' }, '출석 완료'),
-    h('p', { class: 'hint' }, '위의 탭을 눌러 원하는 순서로 오가며 하면 돼요. 다 하지 않아도 돼요.'),
-    h('div', { class: 'todos' },
-      todoRow('사진 올리기', photoCount() ? `${photoCount()}장 올림` : '아직', 'photos'),
-      todoRow('마지막 인터뷰', status.final_done ? '완료' : '아직', 'interview'),
-      todoRow('보고서 확인·제출', status.report?.status === 'submitted' ? '제출함' : status.report ? '확인 중' : '아직', 'report')));
-}
 const todoRow = (title, state, to) => h('button', { class: 'todo', onclick: () => go(to) }, h('b', {}, title), h('span', { class: 'st' }, state));
 
-// 출석하기 버튼 하나
-function attendScreen() {
-  const btn = h('button', { class: 'btn big', onclick: go2 }, '출석하기');
-  const note = h('p', { class: 'err' });
-  show(h('div', { class: 'center' },
-    h('p', { class: 'hint' }, '지금 체크하는 곳'),
-    h('p', { class: 'q' }, `${roster.checkpoint?.name ?? '출석'}`),
-    btn, note,
-    h('p', { class: 'hint' }, '누르면 위치를 한 번만 확인해요. 위치를 허용하지 않아도 출석돼요.')));
-
-  async function go2() {
-    btn.disabled = true; btn.textContent = '위치 확인 중…'; note.textContent = '';
-    const pos = await getPosition();
-    btn.textContent = '출석하는 중…';
-    try {
-      const r = await callFn('checkin', { ...ids(), cp_id: cpId, token, lat: pos?.latitude, lng: pos?.longitude });
-      doneScreen(r);
-    } catch (e) {
-      if (e.status === 403) { setMe(null); return pickScreen(e.message); }
-      note.textContent = e.message; btn.disabled = false; btn.textContent = '출석하기';
-    }
+// 로그아웃: 이 폰의 등록을 서버에서도 풀어야 다른 학생이 이 폰으로, 또는 이 학생이 다른 폰으로 들어올 수 있다
+const lo = document.getElementById('logout');
+let loArmed = false;
+lo.onclick = async () => {
+  if (!loArmed) {
+    loArmed = true; lo.textContent = '정말 로그아웃?';
+    setTimeout(() => { loArmed = false; lo.textContent = '로그아웃'; }, 4000);
+    return;
   }
-}
-
-// 위치는 이 순간 한 번만. 거부·실패하면 null
-function getPosition() {
-  return new Promise((resolve) => {
-    if (!navigator.geolocation) return resolve(null);
-    navigator.geolocation.getCurrentPosition((p) => resolve(p.coords), () => resolve(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 });
-  });
-}
-
-function doneScreen(r) {
-  const icon = h('div', { class: 'check' }, checkSvg());
-  if (!status.checked.includes(cpId)) status.checked.push(cpId);
-  renderTabs();
-  show(h('div', { class: 'center' },
-    icon,
-    h('p', { class: 'q' }, r.already ? '이미 체크했어요' : `${r.cp_name} 완료!`),
-    h('p', { class: 'time' }, hhmm(r.checked_at)),
-    r.outside && h('p', { class: 'hint' }, '체험 장소와 조금 떨어져 있어요. 선생님이 확인할 거예요.'),
-    h('p', { class: 'hint' }, '이제 위의 탭에서 사진, 인터뷰, 보고서를 자유롭게 오가며 해요.'),
-    h('button', { class: 'btn', style: 'margin-top:12px', onclick: () => go('photos') }, '사진 올리러 가기')));
-  if (r.outside) icon.classList.add('warn');
-}
+  lo.disabled = true; lo.textContent = '로그아웃 중…';
+  try {
+    await callFn('register-device', { action: 'logout', ...ids() });
+  } catch (e) {
+    lo.disabled = false; loArmed = false; lo.textContent = '로그아웃';
+    return errorScreen(e.message, () => go(tab));
+  }
+  Object.assign(chat, { started: false, history: [], item: null, loading: false, err: null, writing: false, draft: '' });
+  for (const k of Object.keys(pending)) delete pending[k];
+  editing = null; status = null; tab = 'photos';
+  setMe(null);
+  lo.disabled = false; loArmed = false; lo.textContent = '로그아웃';
+  pickScreen();
+};
 
 // ---- 사진 탭: 다 안 찍어도 됨, 올려도 인터뷰가 따라붙지 않음
 const MAX_PHOTOS = 2;

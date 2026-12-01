@@ -7,9 +7,6 @@ verify_jwt = false
 [functions.ft-register-device]
 verify_jwt = false
 
-[functions.ft-checkin]
-verify_jwt = false
-
 [functions.ft-upload-url]
 verify_jwt = false
 
@@ -23,10 +20,6 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.ft-save-report]
-verify_jwt = false
-
-# 교사 함수는 함수 안에서 로그인 확인
-[functions.ft-qr-token]
 verify_jwt = false
 
 [functions.ft-teacher-login]

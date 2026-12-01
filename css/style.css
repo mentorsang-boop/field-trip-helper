@@ -54,7 +54,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .top .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .top h1 { font-size: 17px; }
 .top .hint { color: rgba(255,255,255,.85); }
-.steps { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 -16px; background: var(--primary-dark); }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 -16px; background: var(--primary-dark); }
 .steps span { font-size: 13px; text-align: center; padding: 8px 0; color: rgba(255,255,255,.6); border-bottom: 3px solid transparent; counter-increment: step; }
 .steps span::before { content: counter(step) ". "; }
 .steps .now { color: #fff; font-weight: 700; border-bottom-color: #fff; }
@@ -250,3 +250,21 @@ input[type=range] { padding: 0; min-height: 32px; accent-color: var(--primary); 
 .qa { display: flex; flex-direction: column; gap: 10px; }
 .qq { font-size: 14px; color: var(--muted); }
 .aa { font-weight: 500; padding-left: 10px; border-left: 3px solid var(--primary); }
+
+/* 체험 목록 · 접속 주소 카드 · 접속 현황 칸 (v1.0.0-rc6) */
+#pages .sep { width: 1px; background: var(--line); margin: 6px 10px; }
+#pages .cur { margin-left: auto; align-self: center; font-size: 13px; color: var(--muted); padding: 0 8px; }
+#pages button.off { opacity: .45; }
+.trip { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--line); border-left: 4px solid var(--line); background: var(--surface); }
+.trip.cur { border-left-color: var(--primary); background: var(--primary-soft); }
+.trip .ti { display: flex; flex-direction: column; min-width: 0; flex: 1 1 240px; }
+.trip .ti b { font-size: 16px; }
+#trip-list { display: flex; flex-direction: column; gap: 8px; }
+.linkcard { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; border: 1px solid var(--line); background: var(--head); padding: 14px; }
+.linkcard canvas { width: 160px; height: 160px; background: #fff; border: 1px solid var(--line); flex: none; }
+.linkcard .lc-text { display: flex; flex-direction: column; gap: 8px; flex: 1 1 260px; min-width: 0; }
+.linkcard input { font: 13px var(--f-mono); }
+.st.go { background: var(--primary-soft); color: var(--primary); }
+.st.idle { background: var(--head); color: var(--muted); }
+.linkbtn { background: none; border: 1px solid rgba(255,255,255,.65); color: #fff; padding: 2px 10px; font-size: 13px; cursor: pointer; border-radius: 2px; }
+.top .who { display: flex; gap: 8px; align-items: baseline; }

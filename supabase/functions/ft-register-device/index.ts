@@ -20,7 +20,13 @@ function normHakbun(input: unknown) {
 }
 
 // 학번+이름이 명단과 맞는 학생만 이 폰에 묶는다 (한 학생 = 한 기기, 한 기기 = 한 학생)
-serve(async ({ trip_id, hakbun, class_no, number, name, device_id }) => {
+serve(async ({ action, student_id, trip_id, hakbun, class_no, number, name, device_id }) => {
+  // 로그아웃: 이 폰에 묶인 등록을 푼다 (다른 학생이 이 폰을 쓰거나, 이 학생이 다른 폰으로 들어올 수 있게)
+  if (action === 'logout') {
+    if (!trip_id || !student_id || !device_id) throw new AppError(400, '정보가 부족해요. 다시 눌러줘.');
+    await admin.from('ft_students').update({ device_id: null }).eq('id', student_id).eq('trip_id', trip_id).eq('device_id', device_id);
+    return { ok: true };
+  }
   if (!trip_id || !name || !device_id || (!hakbun && !(class_no && number))) throw new AppError(400, '학번과 이름을 모두 골라 줘.');
 
   const { data: list } = await admin.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip_id);

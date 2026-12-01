@@ -1,11 +1,17 @@
 import QRCode from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm';
 import { CONFIG } from '../config.js';
-import { callFn, DEMO, h, hhmm, sb } from './sb.js';
+import { callFn, DEMO, h, sb } from './sb.js';
 
 const $ = (id) => document.getElementById(id);
 $('ver').textContent = 'v' + CONFIG.version;
 
-let creating = false, trip, cps = [], students = [], checkins = [], cp = null, booted = false, pollTimer;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* 저장 불가 */ } },
+};
+const LAST = 'ft_last_trip';
+const byClass = (a, b) => a.localeCompare(b, 'ko', { numeric: true });
+let trip = null, trips = [], students = [], reports = [], roster = [], creating = false, booted = false, delArmed = null;
 
 // ===== 로그인 =====
 sb.auth.onAuthStateChange((_e, session) => {
@@ -23,82 +29,203 @@ $('login').onsubmit = async (e) => {
 };
 $('logout').onclick = () => sb.auth.signOut();
 
-async function boot(selectId) {
+async function loadTrips() {
+  const { data } = await sb.from('ft_trips').select('*').order('created_at', { ascending: false });
+  trips = data ?? [];
+}
+async function loadRoster() {
+  const { data } = await sb.from('ft_roster').select('*').order('class_no').order('number');
+  roster = data ?? [];
+}
+
+async function boot() {
   $('login').hidden = true; $('main').hidden = false;
-  let { data: trips } = await sb.from('ft_trips').select('*').order('created_at', { ascending: false });
-  if (!trips?.length) {
-    const { data } = await sb.from('ft_trips').insert({ title: '현장체험학습' }).select().single();
-    trips = [data];
-  }
-  $('trip-sel').replaceChildren(...trips.map((t) => h('option', { value: t.id }, t.title)));
-  $('trip-sel').value = selectId ?? trips[0].id;
-  selectTrip(trips.find((t) => t.id === $('trip-sel').value));
-  $('trip-sel').onchange = () => selectTrip(trips.find((t) => t.id === $('trip-sel').value));
-}
-// 새 체험은 바로 만들지 않고, 체험 설정을 채워 저장하면 그때 만들어진다
-$('new-trip').onclick = () => {
-  creating = true;
-  fillSettings({});
-  document.querySelector('[data-page=settings]').click();
-};
-
-async function selectTrip(t) {
-  trip = t;
-  creating = false;
-  fillSettings();
-  const { data } = await sb.from('ft_checkpoints').select('*').eq('trip_id', trip.id).order('sort');
-  cps = data ?? [];
-  cp = cps.find((c) => c.is_active) ?? cps[0];
-  loadMissions();
-  await refresh();
-  clearInterval(pollTimer);
-  pollTimer = setInterval(refresh, 5000);
+  await Promise.all([loadTrips(), loadRoster()]);
+  const last = trips.find((x) => x.id === store.get(LAST));
+  last ? await openTrip(last, 'board') : showPage('trips');
 }
 
-// ===== 화면 전환 =====
+// ===== 화면 전환: 체험 목록 · 학생 명단(공통) | 현황 · 제출 현황 · 체험 설정(선택한 체험) =====
+const TRIP_PAGES = ['board', 'submit', 'settings'];
 $('pages').onclick = (e) => {
   const page = e.target.dataset.page;
   if (!page) return;
   if (creating && page !== 'settings') { creating = false; fillSettings(); } // 만들던 중 다른 탭을 누르면 취소
-  for (const b of $('pages').children) b.classList.toggle('on', b === e.target);
-  for (const p of ['board', 'roster', 'settings', 'submit']) $('page-' + p).hidden = p !== page;
+  showPage(page);
+};
+function showPage(page) {
+  if (TRIP_PAGES.includes(page) && !trip && !creating) { $('trips-msg').textContent = '먼저 체험을 골라 주세요.'; page = 'trips'; }
+  for (const b of $('pages').querySelectorAll('button')) {
+    b.classList.toggle('on', b.dataset.page === page);
+    b.classList.toggle('off', TRIP_PAGES.includes(b.dataset.page) && !trip);
+  }
+  for (const p of ['trips', 'roster', ...TRIP_PAGES]) $('page-' + p).hidden = p !== page;
   $('page-close').hidden = page !== 'submit';
   $('page-missions').hidden = page !== 'settings' || creating;
-  if (page === 'settings') applyGeo();
+  $('cur-trip').textContent = trip ? `선택한 체험: ${trip.title}` : '';
+  if (page === 'trips') renderTrips();
+  if (page === 'roster') renderRoster();
+  if (page === 'board') refresh();
   if (page === 'submit') loadSubmit();
-  if (page === 'roster') renderRosterList();
+}
+
+// ===== 체험 목록: 만들기 · 열기 · 삭제 =====
+async function renderTrips() {
+  await loadTrips();
+  const [s, r] = await Promise.all([sb.from('ft_students').select('id, trip_id'), sb.from('ft_reports').select('student_id, status')]);
+  const tripOf = new Map((s.data ?? []).map((x) => [x.id, x.trip_id]));
+  const stat = {};
+  for (const x of s.data ?? []) (stat[x.trip_id] ??= { n: 0, sent: 0 }).n++;
+  for (const x of r.data ?? []) if (x.status === 'submitted' && tripOf.has(x.student_id)) stat[tripOf.get(x.student_id)].sent++;
+  const day = (iso) => iso ? new Date(iso).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }) : '날짜 미정';
+  $('trip-list').replaceChildren(...(trips.length ? trips.map((t) => {
+    const st = stat[t.id] ?? { n: 0, sent: 0 }, armed = delArmed === t.id;
+    return h('div', { class: 'trip' + (trip?.id === t.id ? ' cur' : '') },
+      h('div', { class: 'ti' }, h('b', {}, t.title),
+        h('span', { class: 'hint' }, `${t.place ?? '장소 미정'} · ${day(t.starts_at)} · 학생 ${st.n}명 · 제출 ${st.sent}명${t.is_open ? '' : ' · 종료됨'}`)),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => openTrip(t, 'board') }, '열기'),
+        h('button', { class: 'btn small ' + (armed ? 'danger' : 'ghost'), onclick: () => { if (armed) removeTrip(t); else { delArmed = t.id; renderTrips(); } } },
+          armed ? '정말 삭제 (되돌릴 수 없어요)' : '삭제'),
+        armed && h('button', { class: 'btn small ghost', onclick: () => { delArmed = null; renderTrips(); } }, '취소')));
+  }) : [h('p', { class: 'hint' }, '아직 체험이 없어요. 위의 "+ 새 체험"을 눌러 만들어 주세요.')]));
+}
+// 새 체험은 바로 만들지 않고, 체험 설정을 채워 저장하면 그때 만들어진다
+$('new-trip').onclick = () => { creating = true; fillSettings({}); showPage('settings'); };
+
+async function removeTrip(t) {
+  const { data: st } = await sb.from('ft_students').select('id').eq('trip_id', t.id);
+  const ids = (st ?? []).map((s) => s.id);
+  if (ids.length) {
+    const { data: ph } = await sb.from('ft_photos').select('storage_path').in('student_id', ids);
+    const paths = (ph ?? []).map((x) => x.storage_path);
+    for (let i = 0; i < paths.length; i += 100) await sb.storage.from('ft-photos').remove(paths.slice(i, i + 100));
+  }
+  await sb.from('ft_trips').delete().eq('id', t.id);
+  delArmed = null;
+  if (trip?.id === t.id) { trip = null; students = []; reports = []; store.set(LAST, null); }
+  showPage('trips');
+}
+
+async function openTrip(t, page = 'board') {
+  trip = t; creating = false; delArmed = null;
+  store.set(LAST, t.id);
+  $('trips-msg').textContent = '';
+  fillSettings();
+  await syncTripStudents(t.id); // 공통 명단을 이 체험에 자동으로 넣는다
+  await loadMissions();
+  showPage(page);
+}
+
+// 공통 명단에 있는데 이 체험에 아직 없는 학생만 추가 (이미 있는 학생의 접속·진행 기록은 건드리지 않음)
+async function syncTripStudents(tripId) {
+  if (!roster.length) return;
+  const { data: have } = await sb.from('ft_students').select('class_no, name').eq('trip_id', tripId);
+  const seen = new Set((have ?? []).map((s) => s.class_no + '|' + s.name));
+  const add = roster.filter((r) => !seen.has(r.class_no + '|' + r.name)).map((r) => ({ trip_id: tripId, class_no: r.class_no, number: r.number, name: r.name }));
+  if (add.length) await sb.from('ft_students').insert(add);
+}
+
+// ===== 현황: 학생 접속 주소(QR) + 반별 진행 칸 =====
+async function loadStudents() {
+  if (!trip) return;
+  const s = await sb.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip.id).order('class_no').order('number');
+  students = s.data ?? [];
+  const ids = students.map((x) => x.id);
+  const r = ids.length ? await sb.from('ft_reports').select('student_id, status, submitted_at').in('student_id', ids) : { data: [] };
+  reports = r.data ?? [];
+}
+async function refresh() {
+  if (!trip || $('page-board').hidden) return;
+  await loadStudents();
+  render();
+}
+setInterval(refresh, 5000);
+
+const studentLink = () => {
+  const u = new URL(CONFIG.studentPage ?? 'index.html', location.href);
+  u.search = new URLSearchParams({ trip: trip.id });
+  return u.href;
 };
 
-// ===== 제출 현황 · CSV · 체험 종료 · 전체 삭제 =====
+function statusOf(st) {
+  const rp = reports.find((x) => x.student_id === st.id);
+  if (rp?.status === 'submitted') return { cls: 'ok', sub: '제출' };
+  if (st.device_id) return { cls: 'go', sub: rp ? '작성 중' : '접속' };
+  return { cls: 'idle', sub: '아직' };
+}
+
+function render() {
+  const link = studentLink();
+  if ($('stu-link').value !== link) { $('stu-link').value = link; QRCode.toCanvas($('qr-small'), link, { width: 160, margin: 1 }); }
+  const joined = students.filter((s) => s.device_id).length, sent = students.filter((s) => statusOf(s).cls === 'ok').length;
+  $('count').replaceChildren(String(joined), h('small', {}, ` / ${students.length}명 접속 · 제출 ${sent}명`));
+  if (!students.length) {
+    $('board').replaceChildren(h('div', { class: 'missing' }, '학생 명단이 없어요. ',
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); showPage('roster'); } }, '"학생 명단" 탭에서 한 번만 올리면 모든 체험에 쓰여요.')));
+    return;
+  }
+  $('board').replaceChildren(...[...new Set(students.map((s) => s.class_no))].sort(byClass).map((k) => {
+    const list = students.filter((s) => s.class_no === k);
+    return h('div', { class: 'cls' }, h('h3', {}, `${k} · ${list.length}명`),
+      h('div', { class: 'grid' }, list.map((s) => {
+        const st = statusOf(s);
+        return h('button', { class: 'st ' + st.cls, onclick: () => openStudent(s) }, s.name, h('small', {}, st.sub));
+      })));
+  }));
+}
+
+$('link-copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('stu-link').value); $('link-copy').textContent = '복사했어요'; }
+  catch { $('stu-link').select(); $('link-copy').textContent = '선택됨: 직접 복사해 주세요'; }
+  setTimeout(() => { $('link-copy').textContent = '주소 복사'; }, 2000);
+};
+$('qr-open').onclick = async () => {
+  $('qr-title').textContent = trip.title;
+  $('qr-url').textContent = studentLink();
+  $('qr-view').hidden = false;
+  await QRCode.toCanvas($('qr-canvas'), studentLink(), { width: Math.max(Math.min(innerWidth - 64, innerHeight - 220, 640), 200), margin: 1 });
+};
+$('qr-close').onclick = () => { $('qr-view').hidden = true; };
+
+// 학생 칸 → 기기 초기화
+let selected;
+function openStudent(s) {
+  selected = s;
+  const st = statusOf(s);
+  $('stu-name').textContent = `${s.class_no} ${s.number ?? ''}번 ${s.name}`;
+  $('stu-info').textContent = `${st.sub === '제출' ? '보고서 제출함' : st.sub === '작성 중' ? '보고서 작성 중' : s.device_id ? '접속함' : '아직 접속 안 함'} · ${s.device_id ? '폰 등록됨' : '등록된 폰 없음'}`;
+  $('stu-reset').hidden = !s.device_id;
+  $('stu-dialog').showModal();
+}
+$('stu-reset').onclick = async () => { await sb.from('ft_students').update({ device_id: null }).eq('id', selected.id); $('stu-dialog').close(); refresh(); };
+$('stu-close').onclick = () => $('stu-dialog').close();
+
+// ===== 제출 현황 · CSV · 체험 종료 =====
 let summary = [];
 async function loadSubmit() {
   renderOpen();
+  await loadStudents();
   const ids = students.map((s) => s.id);
-  if (!ids.length) { $('sub-table').textContent = '명단을 먼저 등록해 주세요.'; summary = []; return; }
-  const [ck, ph, iv, rp] = await Promise.all([
-    sb.from('ft_checkins').select('student_id, checkpoint_id, checked_at, method').in('student_id', ids),
+  if (!ids.length) { $('sub-table').textContent = '학생 명단이 없어요. "학생 명단" 탭에서 먼저 올려 주세요.'; $('sub-summary').textContent = ''; summary = []; return; }
+  const [ph, iv] = await Promise.all([
     sb.from('ft_photos').select('student_id').in('student_id', ids),
     sb.from('ft_interview').select('student_id').eq('kind', 'final').not('answer', 'is', null).in('student_id', ids),
-    sb.from('ft_reports').select('student_id, status, submitted_at').in('student_id', ids),
   ]);
-  summary = students.map((s) => {
-    const mine = (ph.data ?? []).filter((x) => x.student_id === s.id);
-    return {
-      s,
-      checks: (ck.data ?? []).filter((x) => x.student_id === s.id),
-      photos: mine.length,
-      final: (iv.data ?? []).filter((x) => x.student_id === s.id).length >= 2,
-      report: (rp.data ?? []).find((x) => x.student_id === s.id),
-    };
-  });
+  summary = students.map((s) => ({
+    s,
+    photos: (ph.data ?? []).filter((x) => x.student_id === s.id).length,
+    final: (iv.data ?? []).filter((x) => x.student_id === s.id).length >= 2,
+    report: reports.find((x) => x.student_id === s.id),
+  }));
   const sent = summary.filter((x) => x.report?.status === 'submitted').length;
   $('sub-summary').textContent = `보고서 제출 ${sent}/${students.length}명 · 작성 중 ${summary.filter((x) => x.report && x.report.status !== 'submitted').length}명`;
   const tag = (cls, t) => h('span', { class: 'tag ' + cls }, t);
   $('sub-table').replaceChildren(h('table', {},
-    h('tr', {}, ['반', '번호', '이름', '출석', '사진', '인터뷰', '보고서', ''].map((t) => h('th', {}, t))),
+    h('tr', {}, ['반', '번호', '이름', '접속', '사진', '인터뷰', '보고서', ''].map((t) => h('th', {}, t))),
     summary.map((x) => h('tr', {},
       h('td', {}, x.s.class_no), h('td', {}, x.s.number ?? ''), h('td', {}, x.s.name),
-      h('td', {}, cps.length === 1 ? (x.checks.length ? tag('ok', '출석') : tag('miss', '미출석')) : `${x.checks.length}/${cps.length}`),
+      h('td', {}, x.s.device_id ? tag('ok', '접속') : tag('miss', '아직')),
       h('td', {}, `${x.photos}장`),
       h('td', {}, x.final ? tag('ok', '완료') : tag('warn', '아직')),
       h('td', {}, x.report?.status === 'submitted' ? tag('ok', '제출') : x.report ? tag('warn', '작성 중') : tag('miss', '없음')),
@@ -111,15 +238,14 @@ $('print-all').onclick = () => (DEMO ? location.assign(`report.html?trip=${trip.
 $('csv').onclick = async () => {
   if (!summary.length) await loadSubmit();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['반', '번호', '이름', ...cps.map((c) => c.name), '사진 수', '인터뷰', '보고서', '제출 시각'];
+  const head = ['반', '번호', '이름', '접속', '사진 수', '인터뷰', '보고서', '제출 시각'];
   const lines = summary.map((x) => [
-    x.s.class_no, x.s.number, x.s.name,
-    ...cps.map((c) => { const k = x.checks.find((y) => y.checkpoint_id === c.id); return k ? (k.method === 'manual' ? '수동' : hhmm(k.checked_at)) : ''; }),
-    x.photos, x.final ? '완료' : '', x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
+    x.s.class_no, x.s.number, x.s.name, x.s.device_id ? '접속' : '', x.photos, x.final ? '완료' : '',
+    x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
     x.report?.submitted_at ? new Date(x.report.submitted_at).toLocaleString('ko-KR') : '',
   ]);
   const csv = '﻿' + [head, ...lines].map((r) => r.map(esc).join(',')).join('\r\n');
-  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `${trip.title}_출결제출.csv` });
+  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `${trip.title}_제출현황.csv` });
   document.body.append(a); a.click(); a.remove();
 };
 
@@ -137,126 +263,7 @@ $('open-toggle').onclick = async () => {
   renderOpen();
 };
 
-$('del-1').onclick = () => { $('del-box').hidden = false; };
-$('del-cancel').onclick = () => { $('del-box').hidden = true; };
-$('del-2').onclick = async () => {
-  $('del-2').disabled = true; $('del-2').textContent = '삭제하는 중…';
-  const ids = students.map((s) => s.id);
-  if (ids.length) {
-    const { data: ph } = await sb.from('ft_photos').select('storage_path').in('student_id', ids);
-    const paths = (ph ?? []).map((x) => x.storage_path);
-    for (let i = 0; i < paths.length; i += 100) await sb.storage.from('ft-photos').remove(paths.slice(i, i + 100));
-  }
-  await sb.from('ft_trips').delete().eq('id', trip.id);
-  $('del-box').hidden = true; $('del-2').disabled = false; $('del-2').textContent = '정말 삭제';
-  boot();
-};
-
-// ===== 출결 현황판 =====
-async function refresh() {
-  if (!trip || !cp) return;
-  const [s, c] = await Promise.all([
-    sb.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip.id).order('class_no').order('number'),
-    sb.from('ft_checkins').select('*').eq('checkpoint_id', cp.id),
-  ]);
-  students = s.data ?? []; checkins = c.data ?? [];
-  render();
-}
-
-function statusOf(st) {
-  const c = checkins.find((x) => x.student_id === st.id);
-  if (!c) return { cls: 'miss', sub: '미체크', c };
-  if (c.distance_m != null && trip.radius_m && c.distance_m > trip.radius_m) return { cls: 'warn', sub: `${c.distance_m}m`, c };
-  return { cls: 'ok', sub: c.method === 'manual' ? '수동' : hhmm(c.checked_at), c };
-}
-
-function render() {
-  $('cp-tabs').hidden = cps.length <= 1; // 체크포인트가 하나면 탭이 필요 없음
-  $('cp-tabs').replaceChildren(...cps.map((x) =>
-    h('button', { class: [x.id === cp.id && 'on', x.is_active && 'live'].filter(Boolean).join(' '), onclick: () => { cp = x; refresh(); } }, x.name)));
-  $('cp-toggle').textContent = cp.is_active ? `■ '${cp.name}' 체크 종료` : `▶ '${cp.name}' 체크 시작`;
-  $('cp-toggle').className = 'btn small ' + (cp.is_active ? 'danger' : '');
-
-  const missing = students.filter((s) => statusOf(s).cls === 'miss');
-  $('count').replaceChildren(`${students.length - missing.length}`, h('small', {}, ` / ${students.length}명 체크`));
-  $('missing').className = 'missing' + (missing.length ? '' : ' none');
-  $('missing').onclick = students.length ? null : () => document.querySelector('[data-page=roster]').click();
-  $('missing').style.cursor = students.length ? '' : 'pointer';
-  $('missing').textContent = students.length === 0 ? '명단이 없어요. 여기를 눌러 엑셀 명단을 올려주세요.'
-    : missing.length ? `미체크 ${missing.length}명: ` + missing.map((s) => `${s.class_no} ${s.name}`).join(' · ') : '모두 체크했어요 ';
-
-  const classes = [...new Set(students.map((s) => s.class_no))];
-  $('board').replaceChildren(...classes.map((k) => {
-    const list = students.filter((s) => s.class_no === k);
-    return h('div', { class: 'cls' }, h('h3', {}, `${k} · ${list.length}명`),
-      h('div', { class: 'grid' }, list.map((s) => {
-        const st = statusOf(s);
-        return h('button', { class: 'st ' + st.cls, onclick: () => openStudent(s) }, s.name, h('small', {}, st.sub));
-      })));
-  }));
-  if (!$('qr-view').hidden) $('qr-toggle').textContent = $('cp-toggle').textContent;
-}
-
-async function toggleCp() {
-  const on = !cp.is_active;
-  // 한 번에 한 체크포인트만 진행
-  if (on) await sb.from('ft_checkpoints').update({ is_active: false }).eq('trip_id', trip.id);
-  await sb.from('ft_checkpoints').update({ is_active: on }).eq('id', cp.id);
-  cps.forEach((x) => { x.is_active = on && x.id === cp.id; });
-  render();
-}
-$('cp-toggle').onclick = toggleCp;
-$('qr-toggle').onclick = toggleCp;
-
-// ===== 학생 칸 → 수동 출석 / 취소 / 기기 초기화 =====
-let selected;
-function openStudent(s) {
-  selected = s;
-  const st = statusOf(s);
-  $('stu-name').textContent = `${s.class_no} ${s.name}`;
-  $('stu-info').textContent = `${cp.name}: ${st.c ? (st.c.method === 'manual' ? '수동 출석' : hhmm(st.c.checked_at) + ' 출석') + (st.c.distance_m != null ? ` · 장소에서 ${st.c.distance_m}m` : ' · 위치 없음') : '미체크'} / 기기 ${s.device_id ? '등록됨' : '없음'}`;
-  $('stu-manual').hidden = !!st.c;
-  $('stu-undo').hidden = !st.c;
-  $('stu-reset').hidden = !s.device_id;
-  $('stu-dialog').showModal();
-}
-async function act(fn) { await fn(); $('stu-dialog').close(); refresh(); }
-$('stu-manual').onclick = () => act(() => sb.from('ft_checkins').insert({ checkpoint_id: cp.id, student_id: selected.id, method: 'manual' }));
-$('stu-undo').onclick = () => act(() => sb.from('ft_checkins').delete().eq('checkpoint_id', cp.id).eq('student_id', selected.id));
-$('stu-reset').onclick = () => act(() => sb.from('ft_students').update({ device_id: null }).eq('id', selected.id));
-$('stu-close').onclick = () => $('stu-dialog').close();
-
-// ===== 회전 QR =====
-let qrTimer, gaugeTimer;
-$('qr-open').onclick = () => { $('qr-view').hidden = false; render(); drawQr(); };
-$('qr-close').onclick = () => { $('qr-view').hidden = true; clearTimeout(qrTimer); clearInterval(gaugeTimer); };
-
-async function drawQr() {
-  clearTimeout(qrTimer); clearInterval(gaugeTimer);
-  $('qr-title').textContent = `${cp.name}`;
-  try {
-    const r = await callFn('qr-token', { cp_id: cp.id });
-    const url = new URL(CONFIG.studentPage ?? 'index.html', location.href);
-    url.search = new URLSearchParams({ trip: r.trip_id, cp: cp.id, t: r.token });
-    if (DEMO) { $('qr-link').href = url.href; $('qr-link').hidden = false; }
-    const size = Math.min(innerWidth - 64, innerHeight - 260, 640);
-    await QRCode.toCanvas($('qr-canvas'), url.href, { width: Math.max(size, 200), margin: 1 });
-    const end = Date.now() + r.expires_in;
-    const tick = () => {
-      const left = Math.max(0, end - Date.now());
-      $('qr-gauge').style.width = (left / 300) + '%';
-      $('qr-left').textContent = `새 QR까지 ${Math.ceil(left / 1000)}초`;
-    };
-    tick(); gaugeTimer = setInterval(tick, 250);
-    qrTimer = setTimeout(drawQr, r.expires_in + 200);
-  } catch (e) {
-    $('qr-left').textContent = e.message + ' (3초 뒤 다시 시도)';
-    qrTimer = setTimeout(drawQr, 3000);
-  }
-}
-
-// ===== 명단: 엑셀 파일을 올리면 바로 등록 =====
-// 머리글('반','번호','이름','학년','학번')을 찾아 열을 맞춘다. 머리글이 없으면 반·번호·이름 순서로 본다.
+// ===== 학생 명단 (모든 체험 공통, 한 번만) =====
 // 반이 옆으로 나란히 붙은 표: 윗줄에 '호텔조리1 … 호텔조리2 …'처럼 반 이름이 같은 간격으로 있고,
 // 각 반 칸이 [반, 번호, 이름, 성별] 순서. 담임 이름 줄과 빈 번호 줄은 건너뛴다.
 function parseBlocks(rows) {
@@ -309,17 +316,18 @@ async function addRoster(list) {
     $('roster-msg').textContent = "이름을 찾지 못했어요. 첫 줄에 '반', '번호', '이름'(또는 '학번', '이름') 머리글이 있는지 확인해 주세요.";
     return;
   }
-  const seen = new Set(students.map((s) => s.class_no + '|' + s.name));
+  const seen = new Set(roster.map((r) => r.class_no + '|' + r.name));
   const fresh = list.filter((r) => !seen.has(r.class_no + '|' + r.name) && seen.add(r.class_no + '|' + r.name));
   $('roster-msg').className = '';
-  if (!fresh.length) { $('roster-msg').textContent = `${list.length}명 모두 이미 등록돼 있어요.`; return; }
-  const { error } = await sb.from('ft_students').insert(fresh.map((r) => ({ ...r, trip_id: trip.id })));
+  if (!fresh.length) { $('roster-msg').textContent = `${list.length}명 모두 이미 공통 명단에 있어요.`; return; }
+  const { error } = await sb.from('ft_roster').insert(fresh);
   if (error) { $('roster-msg').className = 'err'; $('roster-msg').textContent = '등록하지 못했어요: ' + error.message; return; }
-  const byClass = Object.entries(fresh.reduce((a, r) => ((a[r.class_no] = (a[r.class_no] ?? 0) + 1), a), {})).map(([c, n]) => `${c} ${n}명`).join(', ');
-  $('roster-msg').textContent = `${fresh.length}명 등록했어요 (${byClass})` + (list.length > fresh.length ? ` · 이미 있던 ${list.length - fresh.length}명은 건너뜀` : '');
+  await loadRoster(); await loadTrips();
+  for (const t of trips) await syncTripStudents(t.id); // 이미 있는 체험에도 반영
+  const per = Object.entries(fresh.reduce((a, r) => ((a[r.class_no] = (a[r.class_no] ?? 0) + 1), a), {})).map(([c, n]) => `${c} ${n}명`).join(', ');
+  $('roster-msg').textContent = `${fresh.length}명을 공통 명단에 올렸어요 (${per}).` + (trips.length ? ` 체험 ${trips.length}개에도 반영했어요.` : '') + (list.length > fresh.length ? ` 이미 있던 ${list.length - fresh.length}명은 건너뛰었어요.` : '');
   $('roster-text').value = '';
-  await refresh();
-  renderRosterList();
+  renderRoster();
 }
 
 async function readRosterFile(f) {
@@ -345,25 +353,25 @@ $('roster-drop').ondragleave = () => $('roster-drop').classList.remove('over');
 $('roster-drop').ondrop = (e) => { e.preventDefault(); $('roster-drop').classList.remove('over'); readRosterFile(e.dataTransfer.files[0]); };
 $('roster-add').onclick = () => addRoster(parseRoster($('roster-text').value.split(/\r?\n/).map((l) => l.split(/\t|,/))));
 
-function renderRosterList() {
-  const classes = [...new Set(students.map((s) => s.class_no))];
+function renderRoster() {
+  const classes = [...new Set(roster.map((s) => s.class_no))].sort(byClass);
   $('roster-list').replaceChildren(
-    h('p', { class: 'hint' }, students.length ? `등록된 학생 ${students.length}명` : '아직 등록된 학생이 없어요.'),
+    h('p', { class: 'hint' }, roster.length ? `공통 명단 ${roster.length}명 (모든 체험에 자동으로 들어가요)` : '아직 명단이 없어요. 위에서 엑셀 파일을 한 번만 올려 주세요.'),
     ...classes.map((c) => {
-      const list = students.filter((s) => s.class_no === c);
+      const list = roster.filter((s) => s.class_no === c);
       return h('p', {}, h('b', {}, `${c} (${list.length}명) `), list.map((s) => `${s.number ?? ''} ${s.name}`).join(' · '));
     }));
-  $('roster-clear').hidden = !students.length;
-  $('roster-clear').textContent = '명단 전체 지우기';
+  $('roster-clear').hidden = !roster.length;
+  $('roster-clear').textContent = '공통 명단 지우기';
   delete $('roster-clear').dataset.armed;
 }
 $('roster-clear').onclick = async () => {
   const btn = $('roster-clear');
-  if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = '한 번 더 누르면 출결·사진·보고서까지 모두 지워져요'; return; }
-  await sb.from('ft_students').delete().eq('trip_id', trip.id);
-  $('roster-msg').textContent = '명단을 지웠어요.';
-  await refresh();
-  renderRosterList();
+  if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = '한 번 더 누르면 공통 명단이 지워져요 (각 체험에 이미 들어간 학생은 그대로예요)'; return; }
+  await sb.from('ft_roster').delete().in('id', roster.map((r) => r.id));
+  $('roster-msg').className = ''; $('roster-msg').textContent = '공통 명단을 지웠어요.';
+  await loadRoster();
+  renderRoster();
 };
 
 // ===== 미션 카드 편집 =====
@@ -397,121 +405,39 @@ $('mission-save').onclick = async () => {
   loadMissions();
 };
 
-// ===== 체험 설정: 위치 검색 + 반경 + 지도 =====
-const F = () => $('page-settings').elements;
+// ===== 체험 설정 (제목·장소 이름·시간) =====
 const toLocal = (iso) => iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
-const DEFAULT_VIEW = [36.4, 127.8]; // 위치를 정하기 전에는 한국 전체
-let L, map, mapReady, circle, dot;
+const F = () => $('page-settings').elements;
 
-function ensureMap() {
-  return (mapReady ??= (async () => {
-    L = (await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm')).default;
-    map = L.map('map').setView(DEFAULT_VIEW, 7);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
-    map.on('click', (e) => setPoint(e.latlng.lat, e.latlng.lng, '지도에서 고른 위치'));
-  })());
-}
-
-const radiusNow = () => Number(F().radius_m.value) || 300;
-function setPoint(lat, lng, label, fit = true) {
+function fillSettings(t = trip ?? {}) {
   const f = F();
-  f.lat.value = lat.toFixed(6); f.lng.value = lng.toFixed(6);
-  if (!circle) {
-    circle = L.circle([lat, lng], { radius: radiusNow(), color: '#217346', weight: 2, fillOpacity: 0.15 }).addTo(map);
-    dot = L.circleMarker([lat, lng], { radius: 5, color: '#185C37', fillColor: '#185C37', fillOpacity: 1 }).addTo(map);
-  } else { circle.setLatLng([lat, lng]); circle.setRadius(radiusNow()); dot.setLatLng([lat, lng]); }
-  if (fit) map.fitBounds(circle.getBounds(), { padding: [24, 24], maxZoom: 17 });
-  $('geo-label').textContent = `선택한 위치: ${label}`;
-}
-function clearPoint() {
-  if (circle) { circle.remove(); dot.remove(); circle = dot = null; }
-  const f = F(); f.lat.value = ''; f.lng.value = '';
-  map?.setView(DEFAULT_VIEW, 7);
-  $('geo-label').textContent = '아직 위치가 없어요. 위에서 검색하거나 지도를 눌러 정해 주세요.';
-}
-// 설정 탭이 보일 때마다 저장된 위치를 지도에 그린다 (숨겨진 상태에서는 지도 크기를 못 잡음)
-async function applyGeo() {
-  await ensureMap();
-  map.invalidateSize();
-  const f = F();
-  if (f.lat.value !== '' && f.lng.value !== '') setPoint(Number(f.lat.value), Number(f.lng.value), f.place.value || '저장된 위치');
-  else clearPoint();
-}
-
-function fillSettings(t = trip) {
-  const f = F();
-  for (const k of ['title', 'place', 'lat', 'lng']) f[k].value = t[k] ?? '';
-  f.radius_m.value = t.radius_m ?? 300;
-  $('radius-out').textContent = `${f.radius_m.value} m`;
+  for (const k of ['title', 'place']) f[k].value = t[k] ?? '';
   f.starts_at.value = toLocal(t.starts_at);
   f.ends_at.value = toLocal(t.ends_at);
-  $('geo-q').value = ''; $('geo-results').replaceChildren(); $('settings-msg').textContent = '';
+  $('settings-msg').textContent = '';
   $('settings-title').textContent = creating ? '새 체험 만들기' : '체험 설정';
   $('settings-save').textContent = creating ? '체험 만들기' : '저장';
   $('settings-cancel').hidden = !creating;
-  $('page-missions').hidden = creating || $('page-settings').hidden;
-  if (!$('page-settings').hidden) applyGeo();
 }
-$('settings-cancel').onclick = () => { creating = false; fillSettings(); };
-
-$('radius').oninput = () => {
-  $('radius-out').textContent = `${radiusNow()} m`;
-  circle?.setRadius(radiusNow());
-};
-$('radius').onchange = () => { if (circle) map.fitBounds(circle.getBounds(), { padding: [24, 24], maxZoom: 17 }); };
-
-async function geoSearch() {
-  const q = $('geo-q').value.trim();
-  if (!q) return;
-  const out = $('geo-results');
-  out.textContent = '찾는 중…';
-  try {
-    const r = await fetch('https://nominatim.openstreetmap.org/search?' + new URLSearchParams({ q, format: 'jsonv2', countrycodes: 'kr', 'accept-language': 'ko', limit: '6' }));
-    const list = await r.json();
-    if (!list.length) { out.textContent = '찾지 못했어요. 주소로 다시 검색하거나, 아래 지도를 눌러 정해 주세요.'; return; }
-    out.replaceChildren(...list.map((x) => {
-      const name = x.name || x.display_name.split(',')[0];
-      return h('button', {
-        type: 'button', class: 'geo-item',
-        onclick: async () => {
-          await ensureMap();
-          setPoint(Number(x.lat), Number(x.lon), name);
-          if (!F().place.value) F().place.value = name;
-          out.replaceChildren();
-        },
-      }, h('b', {}, name), h('span', {}, x.display_name));
-    }));
-  } catch { out.textContent = '검색하지 못했어요. 인터넷을 확인하거나, 아래 지도를 눌러 정해 주세요.'; }
-}
-$('geo-search').onclick = geoSearch;
-$('geo-q').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); geoSearch(); } };
-
-$('here').onclick = () => navigator.geolocation.getCurrentPosition(
-  async (p) => { await ensureMap(); setPoint(p.coords.latitude, p.coords.longitude, '현재 위치'); },
-  () => { $('settings-msg').textContent = '위치를 가져오지 못했어요. 브라우저 위치 권한을 확인해 주세요.'; },
-  { enableHighAccuracy: true, timeout: 10000 });
+$('settings-cancel').onclick = () => { creating = false; fillSettings(); showPage(trip ? 'settings' : 'trips'); };
 
 $('page-settings').onsubmit = async (e) => {
   e.preventDefault();
   const f = F();
-  const num = (v) => v === '' ? null : Number(v);
   const patch = {
     title: f.title.value.trim(), place: f.place.value.trim() || null,
     starts_at: f.starts_at.value ? new Date(f.starts_at.value).toISOString() : null,
     ends_at: f.ends_at.value ? new Date(f.ends_at.value).toISOString() : null,
-    lat: num(f.lat.value), lng: num(f.lng.value), radius_m: radiusNow(),
   };
   if (creating) {
     const { data, error } = await sb.from('ft_trips').insert(patch).select().single();
     if (error) { $('settings-msg').textContent = '만들지 못했어요: ' + error.message; return; }
     creating = false;
-    await boot(data.id);
-    document.querySelector('[data-page=roster]').click(); // 다음 할 일: 명단 올리기
-    $('roster-msg').className = '';
-    $('roster-msg').textContent = `'${patch.title}' 체험을 만들었어요. 이제 학생 명단(엑셀)을 올려주세요.`;
+    await loadTrips();
+    await openTrip(trips.find((x) => x.id === data.id) ?? data, 'board'); // 공통 명단이 자동으로 들어감
     return;
   }
   const { error } = await sb.from('ft_trips').update(patch).eq('id', trip.id);
   $('settings-msg').textContent = error ? '저장하지 못했어요: ' + error.message : '저장했어요.';
-  if (!error) { Object.assign(trip, patch); $('trip-sel').selectedOptions[0].textContent = trip.title; }
+  if (!error) { Object.assign(trip, patch); $('cur-trip').textContent = `선택한 체험: ${trip.title}`; }
 };

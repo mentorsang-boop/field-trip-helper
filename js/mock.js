@@ -31,7 +31,12 @@ function addTripDefaults(d, tripId) {
 }
 
 let db;
-const sync = () => { try { db = JSON.parse(ls.get(KEY)) || db; } catch { /* 그대로 */ } if (!db) { db = seed(); save(); } };
+const sync = () => {
+  try { db = JSON.parse(ls.get(KEY)) || db; } catch { /* 그대로 */ }
+  if (!db) { db = seed(); save(); }
+  // 공통 명단(체험과 따로 한 번만): 예전 데모 데이터에는 없으므로 첫 체험의 명단으로 채운다
+  if (!db.roster) { db.roster = db.students.slice(0, 18).map((x) => ({ id: uid(), class_no: x.class_no, number: x.number, name: x.name, created_by: 'demo' })); save(); }
+};
 const save = () => ls.set(KEY, JSON.stringify(db));
 sync();
 
@@ -41,6 +46,7 @@ export function reset() {
 
 const DEFAULTS = {
   trips: () => ({ is_open: true, radius_m: 300, created_by: 'demo', created_at: now() }),
+  roster: () => ({ created_by: 'demo', created_at: now() }),
   checkins: () => ({ checked_at: now(), lat: null, lng: null, distance_m: null }),
   photos: () => ({ created_at: now(), interview_done: false }),
   interview: () => ({ created_at: now(), answer: null, kind: 'ai' }),
@@ -218,7 +224,12 @@ const fns = {
     const classes = Object.entries(last).map(([class_no, max]) => ({ class_no, max })).sort((a, b) => a.class_no.localeCompare(b.class_no, 'ko', { numeric: true }));
     return { trip: { title: t.title, place: t.place, is_open: t.is_open }, checkpoint: cp ? { name: cp.name, is_active: cp.is_active } : null, classes };
   },
-  'register-device'({ trip_id, hakbun, class_no, number, name, device_id }) {
+  'register-device'({ action, student_id, trip_id, hakbun, class_no, number, name, device_id }) {
+    if (action === 'logout') {
+      const me = db.students.find((x) => x.id === student_id && x.trip_id === trip_id && x.device_id === device_id);
+      if (me) me.device_id = null;
+      return { ok: true };
+    }
     const norm = (v) => String(v ?? '').normalize('NFC').replace(/\s+/g, '');
     const hakbunOf = (c, n) => { const m = /^(\d+)\D+(\d+)$/.exec(String(c).trim()); return m && n != null ? m[1] + m[2].padStart(2, '0') + String(n).padStart(2, '0') : null; };
     let want = String(hakbun ?? '').replace(/\D/g, '');
