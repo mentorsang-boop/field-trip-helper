@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>교사 화면 · 현장체험학습 도우미</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -88,21 +89,34 @@
       <button class="btn ghost small" id="roster-clear" style="align-self:flex-start">명단 전체 지우기</button>
     </section>
 
-    <!-- 체험 설정 -->
+    <!-- 체험 설정 (새 체험도 여기서 먼저 정하고 저장하면 만들어짐) -->
     <form id="page-settings" class="card" style="margin-top:12px" hidden>
-      <h2>체험 설정</h2>
+      <h2 id="settings-title">체험 설정</h2>
       <div class="form">
         <label>제목<input name="title" required></label>
-        <label>장소<input name="place"></label>
+        <label>장소 이름<input name="place" placeholder="보고서에 들어가요"></label>
         <label>시작<input name="starts_at" type="datetime-local"></label>
         <label>끝<input name="ends_at" type="datetime-local"></label>
-        <label>위도<input name="lat" type="number" step="any"></label>
-        <label>경도<input name="lng" type="number" step="any"></label>
-        <label>반경(m)<input name="radius_m" type="number" min="50" step="10"></label>
       </div>
+      <fieldset class="geo">
+        <legend>출석 인정 위치</legend>
+        <div class="row">
+          <input id="geo-q" type="search" placeholder="주소나 장소 이름으로 검색 (예: 서울시청)" aria-label="위치 검색">
+          <button type="button" class="btn small" id="geo-search">검색</button>
+          <button type="button" class="btn ghost small" id="here">현재 위치</button>
+        </div>
+        <div id="geo-results"></div>
+        <div id="map" role="img" aria-label="체험 장소와 출석 인정 반경 지도"></div>
+        <p class="hint" id="geo-label"></p>
+        <label>출석 인정 반경 <b id="radius-out">300 m</b>
+          <input name="radius_m" id="radius" type="range" min="50" max="2000" step="50" value="300">
+        </label>
+        <p class="hint">학생이 이 반경 밖에서 출석하면 현황판에 노란색으로 표시돼요. 출석은 그대로 기록돼요.</p>
+        <input type="hidden" name="lat"><input type="hidden" name="lng">
+      </fieldset>
       <div class="row">
-        <button type="button" class="btn ghost small" id="here">현재 위치로 설정</button>
-        <button class="btn small">저장</button>
+        <button class="btn small" id="settings-save">저장</button>
+        <button type="button" class="btn ghost small" id="settings-cancel" hidden>취소</button>
       </div>
       <p id="settings-msg"></p>
     </form>

@@ -213,3 +213,40 @@ details summary { cursor: pointer; }
 .wheel .list div.on { color: var(--ink); font-weight: 700; }
 .hakline { text-align: center; font-size: 17px; color: var(--muted); }
 .hakline b { font: 700 24px var(--f-mono); color: var(--primary); }
+
+/* 위치 검색·반경·지도 (체험 설정) */
+.geo { border: 1px solid var(--line); padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; margin: 0; min-width: 0; }
+.geo legend { font-size: 13px; font-weight: 700; color: var(--muted); padding: 0 6px; }
+.geo .row input[type=search] { flex: 1; min-width: 180px; }
+#map { height: 280px; border: 1px solid var(--line); z-index: 0; background: var(--head); }
+#geo-results { display: flex; flex-direction: column; border: 1px solid var(--grid); }
+#geo-results:empty { display: none; }
+.geo-item { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--grid); background: var(--surface); cursor: pointer; }
+.geo-item:last-child { border-bottom: 0; }
+.geo-item:hover { background: var(--primary-soft); }
+.geo-item span { font-size: 13px; color: var(--muted); }
+#radius-out { font: 700 16px var(--f-mono); color: var(--primary); }
+input[type=range] { padding: 0; min-height: 32px; accent-color: var(--primary); border: 0; }
+
+/* 탭 · 보고서 미리보기 (v1.0.0-rc5) */
+.steps span { cursor: pointer; }
+.steps span:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.steps .lock { opacity: .45; }
+.steps .done::after { content: " ✓"; }
+.todos { display: flex; flex-direction: column; border: 1px solid var(--line); background: var(--surface); }
+.todo { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 52px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--grid); background: var(--surface); cursor: pointer; font-size: 16px; text-align: left; }
+.todo:last-child { border-bottom: 0; }
+.todo:hover { background: var(--primary-soft); }
+.todo .st { color: var(--muted); font-size: 14px; }
+.guide { border: 1px solid var(--primary); background: var(--primary-soft); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.guide p { font-size: 15px; }
+.paper { border: 1px solid var(--line); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 1px 8px rgba(0,0,0,.1); }
+.paper h3 { font-size: 18px; text-align: center; border-bottom: 2px solid var(--ink); padding-bottom: 8px; }
+.paper h4.sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--grid); padding-bottom: 4px; }
+.pgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pgrid figure { margin: 0; }
+.pgrid img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; border: 1px solid var(--line); }
+.pgrid figcaption { font-size: 13px; color: var(--muted); }
+.qa { display: flex; flex-direction: column; gap: 10px; }
+.qq { font-size: 14px; color: var(--muted); }
+.aa { font-weight: 500; padding-left: 10px; border-left: 3px solid var(--primary); }

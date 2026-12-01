@@ -14,8 +14,7 @@ const SYSTEM = `너는 특성화고 학생의 현장체험학습 결과보고서
 - 문장은 "~했다", "~였다" 체로 쓴다.
 - 각 항목은 2~4문장으로 쓴다. 내용이 부족하면 1문장이어도 된다.
 - 반드시 JSON만 출력한다:
-  {"activity": string, "learned": string, "feeling": string, "career": string,
-   "photo_captions": {"<photo_id>": string}}`;
+  {"activity": string, "learned": string, "feeling": string, "career": string}`;
 
 const fmt = (iso: string | null, opt: Intl.DateTimeFormatOptions) =>
   iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false, ...opt }) : '';
@@ -31,37 +30,24 @@ serve(async (b) => {
   const used = old?.gen_day === today ? old.gen_count : 0;
   if (used >= PER_DAY) throw new AppError(429, `보고서는 하루 ${PER_DAY}번까지 만들 수 있어요. 지금 보고서를 고쳐서 써줘.`);
 
-  const { data: qa } = await admin.from('ft_interview')
-    .select('photo_id, question, answer, photos:ft_photos(missions:ft_missions(sort, title, report_section))')
-    .eq('student_id', st.id).not('answer', 'is', null).order('created_at');
+  const { data: qa } = await admin.from('ft_interview').select('question, answer')
+    .eq('student_id', st.id).not('answer', 'is', null).order('turn');
   const useful = (qa ?? []).filter((r: any) => !DONT_KNOW.includes(r.answer.trim()));
-
-  // 사진별로 묶어 텍스트로 만든다
-  const groups = new Map<string, string[]>();
-  for (const r of useful as any[]) {
-    const m = r.photos?.missions;
-    const head = r.photo_id ? `[미션 ${m?.sort}: ${m?.title} → 보고서 항목: ${m?.report_section}] (photo_id: ${r.photo_id})` : '[마무리 질문]';
-    if (!groups.has(head)) groups.set(head, []);
-    groups.get(head)!.push(`- 질문: ${r.question} / 답: ${r.answer}`);
-  }
-  const photoIds = new Set((useful as any[]).map((r) => r.photo_id).filter(Boolean));
 
   let out: any = {};
   if (useful.length) {
-    const text = `[체험] ${trip!.title} / 장소: ${trip!.place ?? ''}\n\n` +
-      [...groups].map(([head, lines]) => `${head}\n${lines.join('\n')}`).join('\n\n');
+    const text = `[체험] ${trip!.title} / 장소: ${trip!.place ?? ''}\n\n[인터뷰 문답]\n` +
+      useful.map((r: any) => `- 질문: ${r.question} / 답: ${r.answer}`).join('\n');
     out = await askClaude(SYSTEM, [{ type: 'text', text }], 1500);
   }
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const captions: Record<string, string> = {};
-  for (const [id, c] of Object.entries(out.photo_captions ?? {})) if (photoIds.has(id) && typeof c === 'string') captions[id] = c;
 
   const date = fmt(trip!.starts_at, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const end = fmt(trip!.ends_at, { hour: '2-digit', minute: '2-digit' });
   const content = {
     overview: `일시: ${date}${end ? ' ~ ' + end : ''}\n장소: ${trip!.place ?? ''}`,
     activity: str(out.activity), learned: str(out.learned), feeling: str(out.feeling), career: str(out.career),
-    photo_captions: captions,
+    photo_captions: {},
     confirmed: {},
   };
 

@@ -5,7 +5,7 @@ import { callFn, DEMO, h, hhmm, sb } from './sb.js';
 const $ = (id) => document.getElementById(id);
 $('ver').textContent = 'v' + CONFIG.version;
 
-let trip, cps = [], students = [], checkins = [], cp = null, booted = false, pollTimer;
+let creating = false, trip, cps = [], students = [], checkins = [], cp = null, booted = false, pollTimer;
 
 // ===== 로그인 =====
 sb.auth.onAuthStateChange((_e, session) => {
@@ -35,13 +35,16 @@ async function boot(selectId) {
   selectTrip(trips.find((t) => t.id === $('trip-sel').value));
   $('trip-sel').onchange = () => selectTrip(trips.find((t) => t.id === $('trip-sel').value));
 }
-$('new-trip').onclick = async () => {
-  const { data } = await sb.from('ft_trips').insert({ title: '새 현장체험학습' }).select().single();
-  boot(data.id);
+// 새 체험은 바로 만들지 않고, 체험 설정을 채워 저장하면 그때 만들어진다
+$('new-trip').onclick = () => {
+  creating = true;
+  fillSettings({});
+  document.querySelector('[data-page=settings]').click();
 };
 
 async function selectTrip(t) {
   trip = t;
+  creating = false;
   fillSettings();
   const { data } = await sb.from('ft_checkpoints').select('*').eq('trip_id', trip.id).order('sort');
   cps = data ?? [];
@@ -56,10 +59,12 @@ async function selectTrip(t) {
 $('pages').onclick = (e) => {
   const page = e.target.dataset.page;
   if (!page) return;
+  if (creating && page !== 'settings') { creating = false; fillSettings(); } // 만들던 중 다른 탭을 누르면 취소
   for (const b of $('pages').children) b.classList.toggle('on', b === e.target);
   for (const p of ['board', 'roster', 'settings', 'submit']) $('page-' + p).hidden = p !== page;
   $('page-close').hidden = page !== 'submit';
-  $('page-missions').hidden = page !== 'settings';
+  $('page-missions').hidden = page !== 'settings' || creating;
+  if (page === 'settings') applyGeo();
   if (page === 'submit') loadSubmit();
   if (page === 'roster') renderRosterList();
 };
@@ -72,8 +77,8 @@ async function loadSubmit() {
   if (!ids.length) { $('sub-table').textContent = '명단을 먼저 등록해 주세요.'; summary = []; return; }
   const [ck, ph, iv, rp] = await Promise.all([
     sb.from('ft_checkins').select('student_id, checkpoint_id, checked_at, method').in('student_id', ids),
-    sb.from('ft_photos').select('student_id, interview_done').in('student_id', ids),
-    sb.from('ft_interview').select('student_id').is('photo_id', null).not('answer', 'is', null).in('student_id', ids),
+    sb.from('ft_photos').select('student_id').in('student_id', ids),
+    sb.from('ft_interview').select('student_id').eq('kind', 'final').not('answer', 'is', null).in('student_id', ids),
     sb.from('ft_reports').select('student_id, status, submitted_at').in('student_id', ids),
   ]);
   summary = students.map((s) => {
@@ -82,7 +87,6 @@ async function loadSubmit() {
       s,
       checks: (ck.data ?? []).filter((x) => x.student_id === s.id),
       photos: mine.length,
-      talked: mine.filter((x) => x.interview_done).length,
       final: (iv.data ?? []).filter((x) => x.student_id === s.id).length >= 2,
       report: (rp.data ?? []).find((x) => x.student_id === s.id),
     };
@@ -94,9 +98,9 @@ async function loadSubmit() {
     h('tr', {}, ['반', '번호', '이름', '출석', '사진', '인터뷰', '보고서', ''].map((t) => h('th', {}, t))),
     summary.map((x) => h('tr', {},
       h('td', {}, x.s.class_no), h('td', {}, x.s.number ?? ''), h('td', {}, x.s.name),
-      h('td', {}, `${x.checks.length}/${cps.length}`),
+      h('td', {}, cps.length === 1 ? (x.checks.length ? tag('ok', '출석') : tag('miss', '미출석')) : `${x.checks.length}/${cps.length}`),
       h('td', {}, `${x.photos}장`),
-      h('td', {}, `${x.talked}/${x.photos}` + (x.final ? ' · 마무리 ' : '')),
+      h('td', {}, x.final ? tag('ok', '완료') : tag('warn', '아직')),
       h('td', {}, x.report?.status === 'submitted' ? tag('ok', '제출') : x.report ? tag('warn', '작성 중') : tag('miss', '없음')),
       h('td', {}, x.report ? h('a', { href: `report.html?student=${x.s.id}`, target: DEMO ? null : '_blank' }, '보기') : '')))));
 }
@@ -107,11 +111,11 @@ $('print-all').onclick = () => (DEMO ? location.assign(`report.html?trip=${trip.
 $('csv').onclick = async () => {
   if (!summary.length) await loadSubmit();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['반', '번호', '이름', ...cps.map((c) => c.name), '사진 수', '인터뷰 끝난 사진', '마무리 질문', '보고서', '제출 시각'];
+  const head = ['반', '번호', '이름', ...cps.map((c) => c.name), '사진 수', '인터뷰', '보고서', '제출 시각'];
   const lines = summary.map((x) => [
     x.s.class_no, x.s.number, x.s.name,
     ...cps.map((c) => { const k = x.checks.find((y) => y.checkpoint_id === c.id); return k ? (k.method === 'manual' ? '수동' : hhmm(k.checked_at)) : ''; }),
-    x.photos, x.talked, x.final ? 'O' : '', x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
+    x.photos, x.final ? '완료' : '', x.report?.status === 'submitted' ? '제출' : x.report ? '작성 중' : '',
     x.report?.submitted_at ? new Date(x.report.submitted_at).toLocaleString('ko-KR') : '',
   ]);
   const csv = '﻿' + [head, ...lines].map((r) => r.map(esc).join(',')).join('\r\n');
@@ -167,6 +171,7 @@ function statusOf(st) {
 }
 
 function render() {
+  $('cp-tabs').hidden = cps.length <= 1; // 체크포인트가 하나면 탭이 필요 없음
   $('cp-tabs').replaceChildren(...cps.map((x) =>
     h('button', { class: [x.id === cp.id && 'on', x.is_active && 'live'].filter(Boolean).join(' '), onclick: () => { cp = x; refresh(); } }, x.name)));
   $('cp-toggle').textContent = cp.is_active ? `■ '${cp.name}' 체크 종료` : `▶ '${cp.name}' 체크 시작`;
@@ -252,8 +257,30 @@ async function drawQr() {
 
 // ===== 명단: 엑셀 파일을 올리면 바로 등록 =====
 // 머리글('반','번호','이름','학년','학번')을 찾아 열을 맞춘다. 머리글이 없으면 반·번호·이름 순서로 본다.
+// 반이 옆으로 나란히 붙은 표: 윗줄에 '호텔조리1 … 호텔조리2 …'처럼 반 이름이 같은 간격으로 있고,
+// 각 반 칸이 [반, 번호, 이름, 성별] 순서. 담임 이름 줄과 빈 번호 줄은 건너뛴다.
+function parseBlocks(rows) {
+  for (const head of rows.slice(0, 5)) {
+    const pos = head.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
+    if (pos.length < 2 || head.some((c) => /^\d+$/.test(c) || c.includes('이름'))) continue;
+    const gap = pos[1] - pos[0];
+    if (gap < 3 || !pos.every((p, i) => i === 0 || p - pos[i - 1] === gap)) continue;
+    const out = [];
+    for (const row of rows) {
+      if (row === head) continue;
+      for (const p of pos) {
+        if (/^\d+$/.test(row[p + 1] ?? '') && row[p + 2]) out.push({ class_no: head[p], number: parseInt(row[p + 1], 10), name: row[p + 2] });
+      }
+    }
+    if (out.length) return out;
+  }
+  return null;
+}
+
 function parseRoster(rows) {
   rows = rows.map((r) => r.map((c) => String(c ?? '').trim())).filter((r) => r.some(Boolean));
+  const blocks = parseBlocks(rows);
+  if (blocks) return blocks;
   const find = (r, words) => r.findIndex((c) => words.some((w) => c.replace(/\s/g, '').includes(w)));
   const hi = rows.slice(0, 10).findIndex((r) => find(r, ['이름', '성명']) >= 0);
   let col;
@@ -370,28 +397,120 @@ $('mission-save').onclick = async () => {
   loadMissions();
 };
 
-// ===== 체험 설정 =====
+// ===== 체험 설정: 위치 검색 + 반경 + 지도 =====
+const F = () => $('page-settings').elements;
 const toLocal = (iso) => iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
-function fillSettings() {
-  const f = $('page-settings').elements;
-  for (const k of ['title', 'place', 'lat', 'lng', 'radius_m']) f[k].value = trip[k] ?? '';
-  f.starts_at.value = toLocal(trip.starts_at);
-  f.ends_at.value = toLocal(trip.ends_at);
+const DEFAULT_VIEW = [36.4, 127.8]; // 위치를 정하기 전에는 한국 전체
+let L, map, mapReady, circle, dot;
+
+function ensureMap() {
+  return (mapReady ??= (async () => {
+    L = (await import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/+esm')).default;
+    map = L.map('map').setView(DEFAULT_VIEW, 7);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    map.on('click', (e) => setPoint(e.latlng.lat, e.latlng.lng, '지도에서 고른 위치'));
+  })());
 }
+
+const radiusNow = () => Number(F().radius_m.value) || 300;
+function setPoint(lat, lng, label, fit = true) {
+  const f = F();
+  f.lat.value = lat.toFixed(6); f.lng.value = lng.toFixed(6);
+  if (!circle) {
+    circle = L.circle([lat, lng], { radius: radiusNow(), color: '#217346', weight: 2, fillOpacity: 0.15 }).addTo(map);
+    dot = L.circleMarker([lat, lng], { radius: 5, color: '#185C37', fillColor: '#185C37', fillOpacity: 1 }).addTo(map);
+  } else { circle.setLatLng([lat, lng]); circle.setRadius(radiusNow()); dot.setLatLng([lat, lng]); }
+  if (fit) map.fitBounds(circle.getBounds(), { padding: [24, 24], maxZoom: 17 });
+  $('geo-label').textContent = `선택한 위치: ${label}`;
+}
+function clearPoint() {
+  if (circle) { circle.remove(); dot.remove(); circle = dot = null; }
+  const f = F(); f.lat.value = ''; f.lng.value = '';
+  map?.setView(DEFAULT_VIEW, 7);
+  $('geo-label').textContent = '아직 위치가 없어요. 위에서 검색하거나 지도를 눌러 정해 주세요.';
+}
+// 설정 탭이 보일 때마다 저장된 위치를 지도에 그린다 (숨겨진 상태에서는 지도 크기를 못 잡음)
+async function applyGeo() {
+  await ensureMap();
+  map.invalidateSize();
+  const f = F();
+  if (f.lat.value !== '' && f.lng.value !== '') setPoint(Number(f.lat.value), Number(f.lng.value), f.place.value || '저장된 위치');
+  else clearPoint();
+}
+
+function fillSettings(t = trip) {
+  const f = F();
+  for (const k of ['title', 'place', 'lat', 'lng']) f[k].value = t[k] ?? '';
+  f.radius_m.value = t.radius_m ?? 300;
+  $('radius-out').textContent = `${f.radius_m.value} m`;
+  f.starts_at.value = toLocal(t.starts_at);
+  f.ends_at.value = toLocal(t.ends_at);
+  $('geo-q').value = ''; $('geo-results').replaceChildren(); $('settings-msg').textContent = '';
+  $('settings-title').textContent = creating ? '새 체험 만들기' : '체험 설정';
+  $('settings-save').textContent = creating ? '체험 만들기' : '저장';
+  $('settings-cancel').hidden = !creating;
+  $('page-missions').hidden = creating || $('page-settings').hidden;
+  if (!$('page-settings').hidden) applyGeo();
+}
+$('settings-cancel').onclick = () => { creating = false; fillSettings(); };
+
+$('radius').oninput = () => {
+  $('radius-out').textContent = `${radiusNow()} m`;
+  circle?.setRadius(radiusNow());
+};
+$('radius').onchange = () => { if (circle) map.fitBounds(circle.getBounds(), { padding: [24, 24], maxZoom: 17 }); };
+
+async function geoSearch() {
+  const q = $('geo-q').value.trim();
+  if (!q) return;
+  const out = $('geo-results');
+  out.textContent = '찾는 중…';
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?' + new URLSearchParams({ q, format: 'jsonv2', countrycodes: 'kr', 'accept-language': 'ko', limit: '6' }));
+    const list = await r.json();
+    if (!list.length) { out.textContent = '찾지 못했어요. 주소로 다시 검색하거나, 아래 지도를 눌러 정해 주세요.'; return; }
+    out.replaceChildren(...list.map((x) => {
+      const name = x.name || x.display_name.split(',')[0];
+      return h('button', {
+        type: 'button', class: 'geo-item',
+        onclick: async () => {
+          await ensureMap();
+          setPoint(Number(x.lat), Number(x.lon), name);
+          if (!F().place.value) F().place.value = name;
+          out.replaceChildren();
+        },
+      }, h('b', {}, name), h('span', {}, x.display_name));
+    }));
+  } catch { out.textContent = '검색하지 못했어요. 인터넷을 확인하거나, 아래 지도를 눌러 정해 주세요.'; }
+}
+$('geo-search').onclick = geoSearch;
+$('geo-q').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); geoSearch(); } };
+
 $('here').onclick = () => navigator.geolocation.getCurrentPosition(
-  (p) => { const f = $('page-settings').elements; f.lat.value = p.coords.latitude.toFixed(6); f.lng.value = p.coords.longitude.toFixed(6); },
+  async (p) => { await ensureMap(); setPoint(p.coords.latitude, p.coords.longitude, '현재 위치'); },
   () => { $('settings-msg').textContent = '위치를 가져오지 못했어요. 브라우저 위치 권한을 확인해 주세요.'; },
   { enableHighAccuracy: true, timeout: 10000 });
+
 $('page-settings').onsubmit = async (e) => {
   e.preventDefault();
-  const f = e.target.elements;
+  const f = F();
   const num = (v) => v === '' ? null : Number(v);
   const patch = {
-    title: f.title.value, place: f.place.value || null,
+    title: f.title.value.trim(), place: f.place.value.trim() || null,
     starts_at: f.starts_at.value ? new Date(f.starts_at.value).toISOString() : null,
     ends_at: f.ends_at.value ? new Date(f.ends_at.value).toISOString() : null,
-    lat: num(f.lat.value), lng: num(f.lng.value), radius_m: num(f.radius_m.value) ?? 300,
+    lat: num(f.lat.value), lng: num(f.lng.value), radius_m: radiusNow(),
   };
+  if (creating) {
+    const { data, error } = await sb.from('ft_trips').insert(patch).select().single();
+    if (error) { $('settings-msg').textContent = '만들지 못했어요: ' + error.message; return; }
+    creating = false;
+    await boot(data.id);
+    document.querySelector('[data-page=roster]').click(); // 다음 할 일: 명단 올리기
+    $('roster-msg').className = '';
+    $('roster-msg').textContent = `'${patch.title}' 체험을 만들었어요. 이제 학생 명단(엑셀)을 올려주세요.`;
+    return;
+  }
   const { error } = await sb.from('ft_trips').update(patch).eq('id', trip.id);
   $('settings-msg').textContent = error ? '저장하지 못했어요: ' + error.message : '저장했어요.';
   if (!error) { Object.assign(trip, patch); $('trip-sel').selectedOptions[0].textContent = trip.title; }

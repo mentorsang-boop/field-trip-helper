@@ -17,14 +17,14 @@ function seed() {
   const names = { '3-1': ['김가온', '박도윤', '이하늘', '정우진', '한소율', '윤채원'], '3-2': ['이서진', '정하람', '최민준', '한지우', '윤태오', '서은비'], '3-3': ['강래온', '문예린', '신도현', '권나연', '황지안', '송유찬'] };
   for (const [c, list] of Object.entries(names)) list.forEach((name, i) => d.students.push({ id: uid(), trip_id: trip, class_no: c, number: i + 1, name, device_id: null }));
   // 예시로 몇 명은 '출발' 체크를 해둔다
-  const start = d.checkpoints.find((x) => x.name === '출발');
+  const start = d.checkpoints.find((x) => x.name === '현장 도착');
   d.students.slice(1, 12).forEach((s, i) => d.checkins.push({ id: uid(), checkpoint_id: start.id, student_id: s.id, checked_at: now(), lat: null, lng: null, distance_m: i === 3 ? 420 : null, method: i === 5 ? 'manual' : 'qr' }));
   return d;
 }
 
 function addTripDefaults(d, tripId) {
   d.trip_secrets.push({ trip_id: tripId, qr_secret: uid() });
-  ['출발', '현장 도착', '해산'].forEach((name, i) => d.checkpoints.push({ id: uid(), trip_id: tripId, name, sort: i + 1, is_active: false }));
+  ['현장 도착'].forEach((name, i) => d.checkpoints.push({ id: uid(), trip_id: tripId, name, sort: i + 1, is_active: false }));
   [['📍', '도착한 곳', '도착해서 처음 본 장소를 찍어요', '장소 소개'], ['🔧', '일하는 모습', '장비, 작업 과정, 일하는 사람을 찍어요', '활동 내용'],
     ['⭐', '기억에 남는 장면', '오늘 가장 인상 깊은 순간', '느낀 점'], ['🙋', '직접 해본 것', '내가 직접 만져보거나 해본 것을 찍어요', '체험 활동']]
     .forEach(([emoji, title, guide, report_section], i) => d.missions.push({ id: uid(), trip_id: tripId, sort: i + 1, emoji, title, guide, report_section }));
@@ -43,7 +43,7 @@ const DEFAULTS = {
   trips: () => ({ is_open: true, radius_m: 300, created_by: 'demo', created_at: now() }),
   checkins: () => ({ checked_at: now(), lat: null, lng: null, distance_m: null }),
   photos: () => ({ created_at: now(), interview_done: false }),
-  interview: () => ({ created_at: now(), answer: null }),
+  interview: () => ({ created_at: now(), answer: null, kind: 'ai' }),
   reports: () => ({ status: 'draft', gen_count: 0, updated_at: now() }),
 };
 
@@ -176,8 +176,8 @@ function student(b) {
 const openOnly = (s, what) => { if (!trip(s.trip_id).is_open) fail(403, `체험이 끝나서 ${what} 수 없어요.`); };
 const DONT_KNOW = ['모르겠어요', '잘 모르겠다', '모르겠다'];
 const PHOTO_Q = [
-  { question: '사진에서 가장 먼저 눈에 띄는 게 뭐야?', choices: ['기계', '일하는 사람', '재료', '공간'] },
-  { question: '그건 어디에 쓰이는 것 같았어?', choices: ['만드는 데', '옮기는 데', '포장하는 데'] },
+  { question: '올린 사진 중에 가장 기억에 남는 건 뭐야?', choices: ['도착한 곳', '일하는 모습', '내가 직접 해본 것', '다 비슷해'] },
+  { question: '그 사진에서 뭐가 제일 신기했어?', choices: ['기계', '일하는 사람', '재료', '공간'] },
   { question: '그걸 보니까 어떤 느낌이었어?', choices: ['신기했다', '힘들어 보였다', '멋있었다'] },
 ];
 const FINAL = [
@@ -185,17 +185,23 @@ const FINAL = [
   { question: '오늘 새로 알게 된 거 하나만 말해줘', choices: [] },
 ];
 
-function turn(s, photoId, list) {
-  const pack = (done, item = null) => ({ done, item: item && { id: item.id, turn: item.turn, question: item.question, choices: item.choices }, history: list.filter((r) => r.answer != null).map((r) => ({ question: r.question, answer: r.answer })) });
-  const open = list.find((r) => r.answer == null);
+// 마지막 인터뷰 한 번: (사진이 있으면) AI 질문 → 마무리 질문 2개
+function nextInterview(s) {
+  const rows = db.interview.filter((r) => r.student_id === s.id).sort((a, b) => a.turn - b.turn);
+  const pack = (done, item = null) => ({
+    done,
+    item: item && { id: item.id, turn: item.turn, question: item.question, choices: item.choices },
+    history: rows.filter((r) => r.answer != null).map((r) => ({ question: r.question, answer: r.answer })),
+  });
+  const open = rows.find((r) => r.answer == null);
   if (open) return pack(false, open);
-  const bank = photoId ? PHOTO_Q : FINAL;
-  if (list.length >= bank.length) {
-    if (photoId) db.photos.find((p) => p.id === photoId).interview_done = true;
-    return pack(true);
-  }
-  const row = { id: uid(), student_id: s.id, photo_id: photoId, turn: list.length + 1, ...bank[list.length], answer: null, created_at: now() };
-  db.interview.push(row);
+  const finals = rows.filter((r) => r.kind === 'final');
+  if (finals.length >= FINAL.length) return pack(true);
+  const hasPhotos = db.photos.some((p) => p.student_id === s.id);
+  const next = finals.length === 0 && hasPhotos && rows.length < PHOTO_Q.length
+    ? { kind: 'ai', ...PHOTO_Q[rows.length] } : { kind: 'final', ...FINAL[finals.length] };
+  const row = { id: uid(), student_id: s.id, photo_id: null, turn: rows.length + 1, ...next, answer: null, created_at: now() };
+  db.interview.push(row); rows.push(row);
   return pack(false, row);
 }
 
@@ -276,12 +282,13 @@ const fns = {
     const photos = db.photos.filter((p) => p.student_id === s.id);
     const rep = db.reports.find((r) => r.student_id === s.id);
     return {
-      trip: { title: t.title, is_open: t.is_open },
+      trip: { title: t.title, place: t.place, is_open: t.is_open },
       checked: db.checkins.filter((c) => c.student_id === s.id).map((c) => c.checkpoint_id),
-      final_done: db.interview.filter((r) => r.student_id === s.id && !r.photo_id && r.answer != null).length >= 2,
+      final_done: db.interview.filter((r) => r.student_id === s.id && r.kind === 'final' && r.answer != null).length >= 2,
+      qa: db.interview.filter((r) => r.student_id === s.id && r.answer != null).sort((a, b) => a.turn - b.turn).map((r) => ({ question: r.question, answer: r.answer })),
       report: rep ? { content: rep.content, status: rep.status } : null,
       missions: db.missions.filter((m) => m.trip_id === s.trip_id).sort((a, b) => a.sort - b.sort).map((m) => ({
-        ...m, photos: photos.filter((p) => p.mission_id === m.id).map((p) => ({ id: p.id, url: ls.get('ft_demo_file:' + p.storage_path), interview_done: p.interview_done })),
+        ...m, photos: photos.filter((p) => p.mission_id === m.id).map((p) => ({ id: p.id, url: ls.get('ft_demo_file:' + p.storage_path) })),
       })),
     };
   },
@@ -292,25 +299,21 @@ const fns = {
       const r = db.interview.find((x) => x.id === b.interview_id && x.student_id === s.id && x.answer == null);
       if (r) r.answer = b.answer.trim().slice(0, 500) || '모르겠어요';
     }
-    const photoId = b.final ? null : b.photo_id;
-    if (photoId && !db.photos.some((p) => p.id === photoId && p.student_id === s.id)) fail(404, '사진을 찾을 수 없어요.');
-    return turn(s, photoId, db.interview.filter((r) => r.student_id === s.id && (r.photo_id ?? null) === photoId).sort((a, b) => a.turn - b.turn));
+    return nextInterview(s);
   },
   'make-report'(b) {
     const s = student(b), t = trip(s.trip_id);
     openOnly(s, '보고서를 새로 만들');
-    const qa = db.interview.filter((r) => r.student_id === s.id && r.answer != null && !DONT_KNOW.includes(r.answer.trim()));
-    const byMission = (sort) => qa.filter((r) => r.photo_id && db.missions.find((m) => m.id === db.photos.find((p) => p.id === r.photo_id)?.mission_id)?.sort === sort).map((r) => r.answer);
-    const finals = db.interview.filter((r) => r.student_id === s.id && !r.photo_id).sort((a, b) => a.turn - b.turn);
+    const qa = db.interview.filter((r) => r.student_id === s.id && r.answer != null && !DONT_KNOW.includes(r.answer.trim())).sort((a, b) => a.turn - b.turn);
+    const ai = qa.filter((r) => r.kind === 'ai').map((r) => r.answer);
+    const finals = db.interview.filter((r) => r.student_id === s.id && r.kind === 'final').sort((a, b) => a.turn - b.turn);
     const ok = (a) => a && !DONT_KNOW.includes(a.trim());
-    const doing = [...byMission(1), ...byMission(2)];
-    const feel = [...byMission(3), ...byMission(4)];
     // 데모: AI 대신 학생 답을 그대로 이어 붙인 예시 문장
     const content = {
       overview: `일시: 2026년 12월 3일 (목) 13:00 ~ 16:30\n장소: ${t.place ?? ''}`,
-      activity: doing.length ? `${t.place}에서 체험을 했다. 사진을 찍으며 ${doing.join(', ')} 같은 것을 보았다.` : '',
+      activity: ai.length ? `${t.place}에서 체험을 했다. ${ai.slice(0, 2).join(', ')}에 대해 이야기했다.` : '',
       learned: ok(finals[1]?.answer) ? `오늘 ${finals[1].answer}을(를) 새로 알게 되었다.` : '',
-      feeling: feel.length ? `기억에 남는 장면을 보며 ${feel.join(', ')}고 느꼈다.` : '',
+      feeling: ai.length > 2 ? `체험하면서 ${ai.slice(2).join(', ')}고 느꼈다.` : '',
       career: ok(finals[0]?.answer) ? `이 일을 직업으로 한다면 '${finals[0].answer}'는 생각이 들었다.` : '',
       photo_captions: {},
       confirmed: {},
