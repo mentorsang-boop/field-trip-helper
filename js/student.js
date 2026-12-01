@@ -1,8 +1,9 @@
 import { CONFIG } from '../config.js';
 import imageCompression from 'https://cdn.jsdelivr.net/npm/browser-image-compression@2.0.2/+esm';
-import { callFn, h, hhmm, sb } from './sb.js';
+import { callFn, DEMO, h, hhmm, sb } from './sb.js';
 
 const p = new URLSearchParams(location.search);
+let roster;
 const tripId = p.get('trip'), cpId = p.get('cp'), token = p.get('t');
 const app = document.getElementById('app');
 document.getElementById('ver').textContent = 'v' + CONFIG.version;
@@ -15,7 +16,6 @@ let deviceId = store.get('ft_device');
 if (!deviceId) { deviceId = crypto.randomUUID(); store.set('ft_device', deviceId); }
 const meKey = `ft_student_${tripId}`;
 let me = JSON.parse(store.get(meKey) || 'null'); // { id, name, class_no }
-let roster;
 
 const show = (...nodes) => app.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false));
 const setMe = (s) => {
@@ -38,9 +38,8 @@ function errorScreen(msg, retry) {
 async function start() {
   if (!tripId) return show(h('div', { class: 'center' }, h('p', { class: 'q' }, '선생님이 띄운 QR을 찍어줘')));
   try {
-    roster = await callFn('roster', { trip_id: tripId, cp_id: cpId });
+    roster = await callFn('roster', { trip_id: tripId, cp_id: cpId }); // 체험 정보와 체크포인트만 (학생 명단은 받지 않음)
   } catch (e) { return errorScreen(e.message, start); }
-  if (me && !roster.students.some((s) => s.id === me.id)) setMe(null);
   me ? (setMe(me), afterRegistered()) : pickScreen();
 }
 
@@ -73,44 +72,36 @@ function updateSteps() {
   [att, pho, itv, rep].filter((el) => el.className === 'now').slice(1).forEach((el) => { el.className = ''; });
 }
 
-// ① 반 → 이름 → "나 맞아요"
+// ① 학번과 이름을 직접 입력 (서버가 명단과 대조)
 function pickScreen(msg) {
-  const classes = [...new Set(roster.students.map((s) => s.class_no))];
-  let cls = classes[0], picked = null;
-  const names = h('div', { class: 'names' });
-  const seg = h('div', { class: 'seg' });
-  const sheet = h('div', { class: 'sheet', hidden: true });
+  const hak = h('input', { id: 'hak', inputmode: 'numeric', maxlength: 5, autocomplete: 'off', placeholder: '예: 30101', 'aria-label': '학번' });
+  const nm = h('input', { id: 'nm', autocomplete: 'off', placeholder: '예: 홍길동', 'aria-label': '이름' });
   const note = h('p', { class: 'err' }, msg ?? '');
+  const btn = h('button', { class: 'btn', type: 'submit' }, '확인');
 
-  function renderNames() {
-    seg.replaceChildren(...classes.map((c) => h('button', { class: c === cls ? 'on' : '', onclick: () => { cls = c; picked = null; renderNames(); } }, c)));
-    names.replaceChildren(...roster.students.filter((s) => s.class_no === cls).map((s) =>
-      h('button', {
-        class: s.taken ? 'taken' : picked === s ? 'on' : '',
-        onclick: () => {
-          if (s.taken) { note.textContent = `${s.name}: 다른 폰에 등록된 이름이에요. 선생님께 말해주세요.`; return; }
-          picked = s; note.textContent = ''; renderNames(); renderSheet();
-        },
-      }, s.name)));
-    sheet.hidden = !picked;
-  }
-  function renderSheet() {
-    const btn = h('button', { class: 'btn', onclick: confirm }, '나 맞아요');
-    sheet.replaceChildren(h('p', { class: 'hint' }, '선택한 이름'), h('p', { class: 'display', style: 'font-size:22px' }, `${picked.class_no} ${picked.name}`), btn);
-    async function confirm() {
-      btn.disabled = true; btn.textContent = '등록하는 중…';
-      try {
-        await callFn('register-device', { trip_id: tripId, student_id: picked.id, device_id: deviceId });
-        setMe({ id: picked.id, name: picked.name, class_no: picked.class_no });
-        afterRegistered();
-      } catch (e) {
-        note.textContent = e.message; btn.disabled = false; btn.textContent = '나 맞아요';
-        if (e.status === 409) { picked.taken = true; picked = null; renderNames(); }
-      }
+  async function submit(e) {
+    e.preventDefault();
+    const hakbun = hak.value.replace(/\D/g, '');
+    if (hakbun.length < 4) { note.textContent = '학번을 숫자로 입력해 줘. (3학년 1반 1번이면 30101)'; return hak.focus(); }
+    if (!nm.value.trim()) { note.textContent = '이름을 입력해 줘.'; return nm.focus(); }
+    btn.disabled = true; btn.textContent = '확인하는 중…'; note.textContent = '';
+    try {
+      const r = await callFn('register-device', { trip_id: tripId, hakbun, name: nm.value, device_id: deviceId });
+      setMe({ id: r.student_id, name: r.name, class_no: r.class_no });
+      afterRegistered();
+    } catch (err) {
+      note.textContent = err.message; btn.disabled = false; btn.textContent = '확인';
     }
   }
-  renderNames();
-  show(h('p', { class: 'q' }, '반을 고르고', h('br'), '내 이름을 눌러줘'), seg, names, note, sheet);
+
+  show(
+    h('p', { class: 'q' }, '학번과 이름을', h('br'), '입력해 줘'),
+    h('form', { class: 'idform', onsubmit: submit },
+      h('label', {}, '학번', hak, h('span', { class: 'hint' }, '3학년 1반 1번이면 30101')),
+      h('label', {}, '이름', nm),
+      note, btn),
+    DEMO && h('p', { class: 'hint' }, '데모 명단 예시: 30101 김가온 / 30201 이서진'));
+  hak.focus();
 }
 
 // ② 출석하기 버튼 하나

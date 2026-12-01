@@ -207,21 +207,23 @@ const fns = {
   roster({ trip_id, cp_id }) {
     const t = trip(trip_id) ?? fail(404, '체험학습을 찾을 수 없어요. QR을 다시 찍어줘.');
     const cp = db.checkpoints.find((c) => c.id === cp_id && c.trip_id === trip_id);
-    return {
-      trip: { title: t.title, place: t.place, is_open: t.is_open },
-      checkpoint: cp ? { name: cp.name, is_active: cp.is_active } : null,
-      students: db.students.filter((s) => s.trip_id === trip_id).sort((a, b) => a.class_no.localeCompare(b.class_no) || a.number - b.number)
-        .map((s) => ({ id: s.id, class_no: s.class_no, name: s.name, taken: !!s.device_id })),
-    };
+    return { trip: { title: t.title, place: t.place, is_open: t.is_open }, checkpoint: cp ? { name: cp.name, is_active: cp.is_active } : null };
   },
-  'register-device'({ trip_id, student_id, device_id }) {
-    const s = db.students.find((x) => x.id === student_id && x.trip_id === trip_id) ?? fail(404, '명단에 없는 이름이에요.');
-    if (s.device_id === device_id) return { ok: true };
-    if (s.device_id) fail(409, '다른 폰에 등록된 이름이에요. 선생님께 말해주세요.');
-    const other = db.students.find((x) => x.trip_id === trip_id && x.device_id === device_id);
-    if (other) fail(409, `이 폰은 이미 '${other.name}' 이름으로 등록돼 있어요. 선생님께 말해주세요.`);
+  'register-device'({ trip_id, hakbun, name, device_id }) {
+    const norm = (v) => String(v ?? '').normalize('NFC').replace(/\s+/g, '');
+    const hakbunOf = (c, n) => { const m = /^(\d+)\D+(\d+)$/.exec(String(c).trim()); return m && n != null ? m[1] + m[2].padStart(2, '0') + String(n).padStart(2, '0') : null; };
+    let want = String(hakbun ?? '').replace(/\D/g, '');
+    if (want.length === 4) want = want[0] + '0' + want.slice(1);
+    const list = db.students.filter((x) => x.trip_id === trip_id);
+    const s = list.find((x) => hakbunOf(x.class_no, x.number) === want && norm(x.name) === norm(name))
+      ?? fail(404, '명단에서 찾을 수 없어요. 학번과 이름을 다시 확인해 줘. 계속 안 되면 선생님께 말해줘.');
+    const done = { ok: true, student_id: s.id, name: s.name, class_no: s.class_no };
+    if (s.device_id === device_id) return done;
+    if (s.device_id) fail(409, '이미 다른 폰에서 등록된 학번이에요. 선생님께 말해주세요.');
+    const other = list.find((x) => x.device_id === device_id);
+    if (other) fail(409, `이 폰은 이미 ${other.class_no} ${other.name} 학생으로 등록돼 있어요. 선생님께 말해주세요.`);
     s.device_id = device_id;
-    return { ok: true };
+    return done;
   },
   checkin(b) {
     const s = student(b);

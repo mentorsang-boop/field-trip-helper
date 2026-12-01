@@ -193,3 +193,9 @@ details summary { cursor: pointer; }
 .mrow .emoji-in { display: none; }
 @media (max-width: 600px) { .mrow { grid-template-columns: minmax(0, 1fr) auto; } .mrow input:nth-child(3) { grid-column: 1 / -1; grid-row: 2; } }
 [hidden] { display: none !important; }
+
+/* 학번·이름 입력 */
+.idform { display: flex; flex-direction: column; gap: 14px; }
+.idform label { font-size: 15px; color: var(--ink); font-weight: 500; }
+.idform input { min-height: 56px; font-size: 20px; padding: 8px 12px; }
+.idform .hint { font-weight: 400; }
