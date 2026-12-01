@@ -1,6 +1,6 @@
 import { CONFIG } from '../config.js';
 import imageCompression from 'https://cdn.jsdelivr.net/npm/browser-image-compression@2.0.2/+esm';
-import { callFn, DEMO, h, hhmm, sb } from './sb.js';
+import { callFn, h, hhmm, sb } from './sb.js';
 
 const p = new URLSearchParams(location.search);
 let roster;
@@ -72,21 +72,62 @@ function updateSteps() {
   [att, pho, itv, rep].filter((el) => el.className === 'now').slice(1).forEach((el) => { el.className = ''; });
 }
 
-// ① 학번과 이름을 직접 입력 (서버가 명단과 대조)
+// ① 반·번호는 손가락으로 드래그해서 고르고, 이름은 직접 입력 (서버가 명단과 대조)
+const ROW = 48; // 휠 한 칸 높이(px), style.css의 .wheel 과 같아야 함
+
+// 세로로 드래그하면 가운데 칸에 멈추는 선택 휠
+function wheel(label, onPick) {
+  const list = h('div', { class: 'list', tabindex: 0, role: 'listbox', 'aria-label': label });
+  const el = h('div', { class: 'wheel' }, h('span', { class: 'lab' }, label), h('div', { class: 'box' }, h('div', { class: 'band' }), list));
+  let items = [], idx = 0, timer;
+  const mark = () => [...list.children].forEach((c, i) => c.classList.toggle('on', i === idx));
+  function set(arr, to = 0) {
+    items = arr; idx = Math.max(0, Math.min(to, arr.length - 1));
+    list.replaceChildren(...arr.map((t, i) => h('div', { role: 'option', onclick: () => list.scrollTo({ top: i * ROW, behavior: 'smooth' }) }, t)));
+    mark();
+    requestAnimationFrame(() => { list.scrollTop = idx * ROW; });
+  }
+  list.addEventListener('scroll', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const i = Math.max(0, Math.min(items.length - 1, Math.round(list.scrollTop / ROW)));
+      if (i !== idx) { idx = i; mark(); onPick(i); }
+    }, 60);
+  });
+  return { el, set, get index() { return idx; } };
+}
+
 function pickScreen(msg) {
-  const hak = h('input', { id: 'hak', inputmode: 'numeric', maxlength: 5, autocomplete: 'off', placeholder: '예: 30101', 'aria-label': '학번' });
-  const nm = h('input', { id: 'nm', autocomplete: 'off', placeholder: '예: 홍길동', 'aria-label': '이름' });
+  const classes = roster.classes ?? [];
+  if (!classes.length) {
+    return show(h('div', { class: 'center' }, h('p', { class: 'q' }, '명단이 아직 없어요'), h('p', {}, '선생님께 말해줘.')));
+  }
+  const nm = h('input', { id: 'nm', autocomplete: 'off', placeholder: '이름을 입력해 줘', 'aria-label': '이름' });
   const note = h('p', { class: 'err' }, msg ?? '');
   const btn = h('button', { class: 'btn', type: 'submit' }, '확인');
+  const mine = h('p', { class: 'hakline' });
+
+  const cur = () => ({ class_no: classes[clsWheel.index].class_no, number: numWheel.index + 1 });
+  // 학번 5자리(3학년 2반 1번 = 30201). 반 이름이 '3-2' 꼴이 아니면 반·번호로 보여줌
+  const hakbun = ({ class_no, number }) => {
+    const m = /^(\d+)\D+(\d+)$/.exec(class_no);
+    return m ? m[1] + m[2].padStart(2, '0') + String(number).padStart(2, '0') : `${class_no} ${number}번`;
+  };
+  const refresh = () => { mine.replaceChildren('내 학번  ', h('b', {}, hakbun(cur()))); };
+  const numbersFor = (i) => Array.from({ length: classes[i].max }, (_, k) => k + 1);
+
+  const clsWheel = wheel('반', (i) => { numWheel.set(numbersFor(i), numWheel.index); refresh(); });
+  const numWheel = wheel('번호', refresh);
+  clsWheel.set(classes.map((c) => c.class_no));
+  numWheel.set(numbersFor(0));
+  refresh();
 
   async function submit(e) {
     e.preventDefault();
-    const hakbun = hak.value.replace(/\D/g, '');
-    if (hakbun.length < 4) { note.textContent = '학번을 숫자로 입력해 줘. (3학년 1반 1번이면 30101)'; return hak.focus(); }
     if (!nm.value.trim()) { note.textContent = '이름을 입력해 줘.'; return nm.focus(); }
     btn.disabled = true; btn.textContent = '확인하는 중…'; note.textContent = '';
     try {
-      const r = await callFn('register-device', { trip_id: tripId, hakbun, name: nm.value, device_id: deviceId });
+      const r = await callFn('register-device', { trip_id: tripId, ...cur(), name: nm.value, device_id: deviceId });
       setMe({ id: r.student_id, name: r.name, class_no: r.class_no });
       afterRegistered();
     } catch (err) {
@@ -95,13 +136,10 @@ function pickScreen(msg) {
   }
 
   show(
-    h('p', { class: 'q' }, '학번과 이름을', h('br'), '입력해 줘'),
-    h('form', { class: 'idform', onsubmit: submit },
-      h('label', {}, '학번', hak, h('span', { class: 'hint' }, '3학년 1반 1번이면 30101')),
-      h('label', {}, '이름', nm),
-      note, btn),
-    DEMO && h('p', { class: 'hint' }, '데모 명단 예시: 30101 김가온 / 30201 이서진'));
-  hak.focus();
+    h('p', { class: 'q' }, '내 반과 번호를', h('br'), '위아래로 밀어서 골라 줘'),
+    h('div', { class: 'wheels' }, clsWheel.el, numWheel.el),
+    mine,
+    h('form', { class: 'idform', onsubmit: submit }, h('label', {}, '이름', nm), note, btn));
 }
 
 // ② 출석하기 버튼 하나

@@ -1,7 +1,7 @@
 import { admin, AppError, serve } from '../_shared/common.ts';
 
 const TAKEN = '이미 다른 폰에서 등록된 학번이에요. 선생님께 말해주세요.';
-const NOT_FOUND = '명단에서 찾을 수 없어요. 학번과 이름을 다시 확인해 줘. 계속 안 되면 선생님께 말해줘.';
+const NOT_FOUND = '명단에서 찾을 수 없어요. 반·번호와 이름을 다시 확인해 줘. 계속 안 되면 선생님께 말해줘.';
 
 const norm = (v: unknown) => String(v ?? '').normalize('NFC').replace(/\s+/g, '');
 
@@ -20,12 +20,15 @@ function normHakbun(input: unknown) {
 }
 
 // 학번+이름이 명단과 맞는 학생만 이 폰에 묶는다 (한 학생 = 한 기기, 한 기기 = 한 학생)
-serve(async ({ trip_id, hakbun, name, device_id }) => {
-  if (!trip_id || !hakbun || !name || !device_id) throw new AppError(400, '학번과 이름을 모두 입력해 줘.');
+serve(async ({ trip_id, hakbun, class_no, number, name, device_id }) => {
+  if (!trip_id || !name || !device_id || (!hakbun && !(class_no && number))) throw new AppError(400, '학번과 이름을 모두 골라 줘.');
 
   const { data: list } = await admin.from('ft_students').select('id, class_no, number, name, device_id').eq('trip_id', trip_id);
   const want = normHakbun(hakbun);
-  const s = (list ?? []).find((x) => hakbunOf(x.class_no, x.number) === want && norm(x.name) === norm(name));
+  const n = Number(number);
+  // 드래그로 고른 반·번호를 우선, 없으면 입력한 학번으로 대조
+  const s = (list ?? []).find((x) => norm(x.name) === norm(name) &&
+    (class_no ? x.class_no === String(class_no) && x.number === n : hakbunOf(x.class_no, x.number) === want));
   if (!s) throw new AppError(404, NOT_FOUND);
 
   const done = { ok: true, student_id: s.id, name: s.name, class_no: s.class_no };

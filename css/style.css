@@ -199,3 +199,17 @@ details summary { cursor: pointer; }
 .idform label { font-size: 15px; color: var(--ink); font-weight: 500; }
 .idform input { min-height: 56px; font-size: 20px; padding: 8px 12px; }
 .idform .hint { font-weight: 400; }
+
+/* 드래그 선택 휠 (반·번호). 한 칸 높이 48px = student.js 의 ROW */
+.wheels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.wheel { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wheel .lab { font-size: 14px; color: var(--muted); font-weight: 500; }
+.wheel .box { position: relative; height: 144px; border: 1px solid var(--line); background: var(--surface); overflow: hidden; }
+.wheel .band { position: absolute; left: 0; right: 0; top: 48px; height: 48px; background: var(--primary-soft); border-block: 2px solid var(--primary); }
+.wheel .list { position: relative; z-index: 1; height: 100%; overflow-y: auto; scroll-snap-type: y mandatory; padding-block: 48px;
+  scrollbar-width: none; overscroll-behavior: contain; touch-action: pan-y; }
+.wheel .list::-webkit-scrollbar { display: none; }
+.wheel .list div { height: 48px; scroll-snap-align: center; display: grid; place-items: center; font: 500 22px var(--f-mono); color: var(--muted); cursor: pointer; user-select: none; }
+.wheel .list div.on { color: var(--ink); font-weight: 700; }
+.hakline { text-align: center; font-size: 17px; color: var(--muted); }
+.hakline b { font: 700 24px var(--f-mono); color: var(--primary); }
